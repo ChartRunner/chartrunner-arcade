@@ -1,30 +1,106 @@
 # chartrunner-arcade
 
-The on-chain side of the **ChartRunner OS** minigames for MagicBlock's Solana Blitz v11. One Anchor program,
-`chartrunner_arcade`, with one module per game. The app is ChartRunner/chartrunner-v2 (private).
+**One daily price chart, eight minigames, one on-chain scoreboard per game and day.** ChartRunner OS is a retro
+handheld console in the browser (and on the Solana Seeker) where every game plays on the same chart of the day. This
+repository holds its on-chain side: the Anchor program `chartrunner_arcade`, whose daily boards live on a MagicBlock
+Ephemeral Rollup and are committed back to Solana devnet.
 
-**Devnet only. Chart Pts only.** Chart Pts are a `u64` in each player's PDA, not a token: they are earned in the app,
-never bought, never paid out, never moved between players. `CHART_PTS_CLOSED` in the program pins this.
+Built for MagicBlock's **Solana Blitz v11** ("Play the Market: Entertainment Finance").
 
-## Arcade Duel (chart-scene rounds)
+- **Live demo (no wallet, no login needed to play):** https://chartrunner-app-git-feat-chartrunner-os-skeleton-chart-runner.vercel.app/daily
+- **Video (≤ 3 min):** _link follows_
+- **Program on devnet:** [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet)
 
-Since the plan of 16.12. the duel is a round on today's chart against two NPC runner bots: the bots and the shooting
-run in the app (`apps/web/lib/console/duel`). The chain gives a round a fair seed and a record. The earlier standalone
-shooter referee (duel-core, stakes, Hydra tick) is gone with the playfield it judged.
+> Devnet only. Chart Pts only: game points with no money value. Nothing here trades, takes a stake or pays out.
 
-| Where | Instruction | What it does | MagicBlock |
-| --- | --- | --- | --- |
-| Solana | `create_round(id)` | a new round of the player | |
-| Solana | `delegate_round(id)` | hands the round to the Ephemeral Rollup | ER delegation |
-| ER | `request_seed` → `seed_callback` | VRF value becomes the round's seed (the app spawns its bots from it), the 3:00 start | VRF |
-| ER | `report(bots_down, hits_given, hits_taken)` | the player's result, by wallet or session key, within 3:00 + 60 s | Session Keys |
-| ER | `finish` | commit and undelegate (after the report, or expired after the time) | commit + undelegate |
-| Solana | `record` | counts rounds and wins on the player account, emits `DuelRecorded` | |
+## Built from 15 December 2026
 
-A round is **practice**: the result is self-reported, so it never moves Chart Pts and never reaches a board.
+ChartRunner (a gamified trading app on Solana, app.chartrunner.xyz) existed before the hackathon, including its Daily
+Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 
-Players and the server: `init_player`, `init_config(admin)`, `grant_pts(amount)` (admin only, at most 300 per call: the
-server mirrors Chart Pts earned in the app).
+- **ChartRunner OS**, the console shell: home row, App Store, BOARD, manual, shared end card. It lives in ChartRunner's
+  private app repository behind the feature switch `blitz`, which is on only for the preview linked above.
+- **Five new games** on the chart scene: Arcade Duel, Chart Rider, Vault Heist, Pack Battles, Draft Night.
+- **This program** with its daily boards and the day-seed request, and the app's server code that writes to it
+  (`apps/web/lib/arcade/` in the private app).
+
+## The games
+
+| | Game | What you do on today's chart |
+|---|---|---|
+| ① | Daily Run (existing) | Run 2:00 over the chart: coins, jumps, stay alive. Scored on chain. |
+| ② | Daily Race (existing, hidden in the OS for now) | Reach 96 % of the chart; fastest time wins. Scored on chain. |
+| ③ | Arcade Duel | Survive 3:00 against waves of runner bots that shoot back. |
+| ④ | Chart Rider | 2:00 solo on a dirt bike: backflips score, long and short lanes. |
+| ⑤ | Vault Heist | First-person maze whose walls are the day's candles; reach the vault. |
+| ⑥ | Pack Battles | A card's price history plays out as a chart: which of three cards was it? |
+| ⑦ | Draft Night | Eight players, one live SOL chart: call long or short with take-profit and stop-loss. |
+| ⑧ | Lite, Tilt | The ChartRunner badge app in a Lua VM; tilt your phone to run the chart. |
+
+Only ① and ② have on-chain boards today: their runs are replayed by the server, so a score can be trusted. ③ to ⑧ are
+practice and keep their stats on the device until they get the same server check.
+
+## How MagicBlock is used
+
+| What | Where | MagicBlock | Status (devnet, 16 Dec 2026) |
+|---|---|---|---|
+| Daily board per game and UTC day: PDA `["board", app u8, YYYYMMDD u32 le]`, top 20, one place per player | `open_board` on Solana, `delegate_board` | **Ephemeral Rollup** delegation, validator commits every hour | runs; end-to-end on devnet with a test board, see below |
+| Verified scores written in real time | `submit_scores` on the ER, signed only by the app's scorer key | **Ephemeral Rollup** | runs; the app's sync writes after its replay check |
+| Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | built; first close after the first app board's day ends |
+| In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=run\|race` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
+| Live SOL price in Draft Night | read in the browser from the oracle's price account on the devnet ER | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
+| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | requested for 20261216, not fulfilled by the oracle; the app falls back to its date formula and shows which seed it used |
+
+Not built and not claimed: rounds refereed on the ER, Private ER, cranks, session keys, stakes of any kind. The duel
+round instructions (`create_round` … `record`) are in the deployed program but the app does not call them yet.
+
+```mermaid
+flowchart LR
+  P[Player plays Daily Run] --> S[ChartRunner server: replay check]
+  S -->|open_board, delegate_board| B[(Solana devnet: board PDA)]
+  B -->|delegated| ER[(MagicBlock Ephemeral Rollup)]
+  S -->|submit_scores, scorer key| ER
+  ER -->|commit every 1 h, close_board after the day| B
+  ER -->|read while the day runs| UI[In-game BOARD]
+  B -->|read after close| UI
+  O[(MagicBlock Pricing Oracle on the ER)] -->|SOL/USD, Pyth Lazer| D[Draft Night]
+```
+
+- **Who can write:** only the config admin, which is the app's scorer key (`76ecKf5hFRbGDHnzV9pyoS1pEh2MkyRBf6mgcQ847vum`);
+  a stranger's `submit_scores` is refused (LiteSVM probe in `tools/cu-probe`).
+- **No wallet needed:** a player on a board is `sha256("chartrunner-arcade:player:" + app user id)`, so no user id is
+  public and nobody needs a wallet to appear. The app maps the hash back to a name; an unknown hash shows "—".
+- **Why the commit comes from the delegation:** a crank-run commit needs a delegated payer plus the magic fee vault,
+  which cannot be tested outside a live ER, so the board uses the delegation's `commit_frequency_ms` (1 h).
+
+## Accounts on devnet
+
+| Account | Address |
+|---|---|
+| Program `chartrunner_arcade` (SBPF v3, 419,024 bytes, deployed 16 Dec 2026) | [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet) |
+| Config (admin = scorer) | [`7TYHcziXucfEt1X2gfRzDHWBomsG6TGNXBdhZ1UnWLcP`](https://explorer.solana.com/address/7TYHcziXucfEt1X2gfRzDHWBomsG6TGNXBdhZ1UnWLcP?cluster=devnet) |
+| Test board (app 15, 20261216), delegated: owner on Solana is MagicBlock's delegation program, data on the ER | [`H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD`](https://explorer.solana.com/address/H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD?cluster=devnet) |
+| Day seed request 20261216 (VRF, not fulfilled) | [`8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs`](https://explorer.solana.com/address/8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs?cluster=devnet) |
+
+Read on 16 December 2026 at 05:18 UTC from `api.devnet.solana.com` and `devnet.magicblock.app`. The Daily Run board of a
+day is opened by the first verified run of that day; its address is the PDA above with app 0.
+
+## Are the numbers right, and is the risk handled?
+
+- **The server checks, the chain counts.** A score reaches a board only after the server has replayed the run against the
+  day's chart (the app's existing `record_run` check). The board then holds what the chain holds; the BOARD screen never
+  falls back to database numbers.
+- **A dash rather than a number.** No board, no RPC answer, or an unknown player shows "—" and a reason
+  (`not_configured`, `no_board`, `unreachable`), never a made-up row.
+- **The price you trade on is the oracle's.** Draft Night opens and closes every call at the Pyth Lazer price that
+  MagicBlock's oracle writes on the ER, the same account an on-chain round would read. The candles behind it come from
+  Binance USD-M and can differ by a few basis points; the lines follow the oracle.
+- **The seed says where it came from.** A VRF seed counts only if it arrives within 30 minutes after 00:00 UTC; otherwise
+  the day uses the date formula and the app shows `seedSource`.
+- **Closed points loop.** Chart Pts are a `u64` on a player account, not a token: earned in the app, never bought, never
+  paid out, never moved between players, at most 300 per grant. `CHART_PTS_CLOSED` in the program pins this.
+- **Pinned addresses.** The oracle's price accounts are fixed in code and re-derived in a test, since anyone can create
+  look-alike accounts.
 
 ## Build and test
 
@@ -37,32 +113,25 @@ solana program deploy target/deploy/chartrunner_arcade.so --program-id <program.
 Devnet (Agave 4.x) accepts only SBPF v3 for new deployments (SIMD-0500 disables v0, v1 and v2), and only platform tools
 v1.54+ ship the `sbpfv3` target. CLI 3.x cannot parse a v3 ELF; use the 4.5 CLI to deploy.
 
-The lockfile starts from MagicBlock's crank-counter example (Anchor 1.0.2, SDK at the same git revision): newer
-Anchor releases pull crates that the platform tools' Cargo cannot parse yet.
-
-Devnet program id: `hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP` (deployed 16.12.2026, 419,024 bytes, SBPF v3; config admin
-`76ecKf5hFRbGDHnzV9pyoS1pEh2MkyRBf6mgcQ847vum`).
-
-## Daily boards (board.rs)
-
-"Server prüft, Chain zählt" (Julian, 16.12.2026): the app server replays every run as today and only then writes the
-verified result into a board PDA per app and UTC day (`["board", app u8, YYYYMMDD u32 le]`, top 20, one place per
-player, `lower_wins` for time boards).
-
-```text
-base layer: open_board (admin) → delegate_board (admin, validator commits every commit_frequency_ms)
-ER:         submit_scores (admin = the app's scorer key, after the replay) … close_board (after the UTC day: commit + undelegate)
-```
-
-Players are `sha256("chartrunner-arcade:player:" + app user id)`, so nobody needs a wallet and no user id is public; the
-app maps the hash back to a name. Boards hold scores, no Chart Pts and nothing of value.
+The lockfile starts from MagicBlock's crank-counter example (Anchor 1.0.2, SDK at the same git revision): newer Anchor
+releases pull crates that the platform tools' Cargo cannot parse yet.
 
 Test vectors for the app's encoder: `test-vectors/board.json`, written by
 `cd tools/cu-probe && cargo +1.97.1 run --release --bin board -- ../../target/deploy/chartrunner_arcade.so ../../test-vectors/board.json`
 (LiteSVM: init_config 6,478 CU, open_board 9,274 CU, submit_scores 7,392 / 7,431 CU, a stranger's write is refused).
-The periodic commit comes from the delegation's `commit_frequency_ms` instead of a Hydra crank: a crank-run commit needs a
-delegated payer plus the magic fee vault, which cannot be tested outside a live ER.
 
-## License
+## Instructions
 
-MIT, see [LICENSE](LICENSE).
+| Where | Instruction | What it does |
+|---|---|---|
+| Solana | `init_config(admin)`, `init_player` | the scorer key; a player account with Chart Pts |
+| Solana | `grant_pts(amount)` | admin only, at most 300: mirrors Chart Pts earned in the app |
+| Solana | `open_board(app, day, lower_wins)`, `delegate_board(…, commit_frequency_ms)` | a day's board, handed to the ER |
+| ER | `submit_scores(entries)`, `close_board` | verified scores; commit + undelegate after the day |
+| Solana | `request_day_seed(day)` → `day_seed_callback` | VRF seed of the day |
+| Solana / ER | `create_round`, `delegate_round`, `request_seed`, `seed_callback`, `report`, `finish`, `record` | duel rounds: deployed, not used by the app yet |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Prices in Draft Night: Pyth Lazer via MagicBlock's pricing oracle; chart candles: Binance
+USD-M public market data.
