@@ -102,6 +102,21 @@ day is opened by the first verified run of that day; its address is the PDA abov
 - **Pinned addresses.** The oracle's price accounts are fixed in code and re-derived in a test, since anyone can create
   look-alike accounts.
 
+## Screenshots
+
+Live on the preview, 16 December 2026, about 05:40 UTC, recorded for the demo video. Prices and the chart are live
+values from that moment; Draft Night is in practice mode ($1,000 simulated, no leverage).
+
+![ChartRunner OS home row](docs/screenshots/home.png)
+
+![App Store: each game lists what it uses on MagicBlock](docs/screenshots/app-store.png)
+
+![Draft Night: SOL/USD from the MagicBlock oracle (Pyth Lazer), long with TP and SL](docs/screenshots/draft-night-oracle.png)
+
+![Arcade Duel on today's chart](docs/screenshots/arcade-duel.png)
+
+![chartrunner_arcade on the Solana explorer (devnet)](docs/screenshots/devnet-program-explorer.png)
+
 ## Build and test
 
 ```bash
