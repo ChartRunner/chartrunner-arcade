@@ -302,6 +302,9 @@ pub mod chartrunner_arcade {
         b.lower_wins = lower_wins;
         b.closed = false;
         b.submissions = 0;
+        let clock = Clock::get()?;
+        b.updated_at = clock.unix_timestamp;
+        b.updated_slot = clock.slot;
         b.entries = Vec::new();
         b.bump = ctx.bumps.board;
         Ok(())
@@ -327,12 +330,18 @@ pub mod chartrunner_arcade {
         let lower = b.lower_wins;
         merge(&mut b.entries, &scores, lower, BOARD_SIZE);
         b.submissions = b.submissions.saturating_add(scores.len() as u32);
+        let clock = Clock::get()?;
+        b.updated_at = clock.unix_timestamp;
+        b.updated_slot = clock.slot;
         Ok(())
     }
 
     /// On the ER after the day, admin: freeze the board, commit it to Solana and give it back to the base layer.
     pub fn close_board(ctx: Context<CloseBoard>) -> Result<()> {
+        let clock = Clock::get()?;
         ctx.accounts.board.closed = true;
+        ctx.accounts.board.updated_at = clock.unix_timestamp;
+        ctx.accounts.board.updated_slot = clock.slot;
         ctx.accounts.board.exit(&crate::ID)?;
         MagicIntentBundleBuilder::new(
             ctx.accounts.admin.to_account_info(),
@@ -677,6 +686,9 @@ pub struct DayBoard {
     pub closed: bool,
     /// Verified results the server sent (including ones that did not change the board).
     pub submissions: u32,
+    /// Cluster time and slot of the last write (submit or close), for "updated at" on the app's boards.
+    pub updated_at: i64,
+    pub updated_slot: u64,
     #[max_len(BOARD_SIZE)]
     pub entries: Vec<BoardEntry>,
     pub bump: u8,

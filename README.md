@@ -85,6 +85,6 @@ app maps the hash back to a name. Boards hold scores, no Chart Pts and nothing o
 
 Test vectors for the app's encoder: `test-vectors/board.json`, written by
 `cd tools/cu-probe && cargo +1.97.1 run --release --bin board -- ../../target/deploy/chartrunner_arcade.so ../../test-vectors/board.json`
-(LiteSVM: init_config 6,478 CU, open_board 8,989 CU, submit_scores 7,112 / 7,151 CU, a stranger's write is refused).
+(LiteSVM: init_config 6,478 CU, open_board 9,279 CU, submit_scores 7,401 / 7,440 CU, a stranger's write is refused).
 The periodic commit comes from the delegation's `commit_frequency_ms` instead of a Hydra crank: a crank-run commit needs a
 delegated payer plus the magic fee vault, which cannot be tested outside a live ER.
