@@ -37,19 +37,20 @@ Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 | ⑦ | Draft Night | Eight players, one live SOL chart: call long or short with take-profit and stop-loss. |
 | ⑧ | Lite, Tilt | The ChartRunner badge app in a Lua VM; tilt your phone to run the chart. |
 
-Only ① and ② have on-chain boards today: their runs are replayed by the server, so a score can be trusted. ③ to ⑧ are
-practice and keep their stats on the device until they get the same server check.
+Every game has its own daily board on chain (app ids: Run 0, Race 1, the OS games 2–8). Run and Race write the score of
+a run that the server replayed. The OS games write the day's **booked wins**: the Chart Pts the server booked for a win
+in its ledger. Their rounds still run on the device, so those values are recorded wins, not recomputed results.
 
 ## How MagicBlock is used
 
 | What | Where | MagicBlock | Status (devnet, 16 Dec 2026) |
 |---|---|---|---|
 | Daily board per game and UTC day: PDA `["board", app u8, YYYYMMDD u32 le]`, top 20, one place per player | `open_board` on Solana, `delegate_board` | **Ephemeral Rollup** delegation, validator commits every hour | runs; end-to-end on devnet with a test board, see below |
-| Verified scores written in real time | `submit_scores` on the ER, signed only by the app's scorer key | **Ephemeral Rollup** | runs; the app's sync writes after its replay check |
+| Scores written in real time | `submit_scores` on the ER, signed only by the app's scorer key | **Ephemeral Rollup** | runs; Run/Race after the replay check, OS games with the booked win |
 | Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | built; first close after the first app board's day ends |
 | In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=run\|race` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
-| Live SOL price in Draft Night | read in the browser from the oracle's price account on the devnet ER | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
-| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | requested for 20261216, not fulfilled by the oracle; the app falls back to its date formula and shows which seed it used |
+| Live price in Draft Night, Chart Rider, Vault Heist | read in the browser from the oracle's price account on the devnet ER: Draft Night trades on it, Rider gives ×1.5 on a landing that matches the live direction, Heist +10 % for a crack in a rising market | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
+| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built; MagicBlock's devnet VRF oracle dropped our request of 20261216 from its queue without a callback, so the app uses its date formula and shows which seed it used |
 
 Not built and not claimed: rounds refereed on the ER, Private ER, cranks, session keys, stakes of any kind. The duel
 round instructions (`create_round` … `record`) are in the deployed program but the app does not call them yet.
@@ -57,13 +58,14 @@ round instructions (`create_round` … `record`) are in the deployed program but
 ```mermaid
 flowchart LR
   P[Player plays Daily Run] --> S[ChartRunner server: replay check]
+  W[Win in an OS game: Chart Pts booked] --> S
   S -->|open_board, delegate_board| B[(Solana devnet: board PDA)]
   B -->|delegated| ER[(MagicBlock Ephemeral Rollup)]
   S -->|submit_scores, scorer key| ER
   ER -->|commit every 1 h, close_board after the day| B
   ER -->|read while the day runs| UI[In-game BOARD]
   B -->|read after close| UI
-  O[(MagicBlock Pricing Oracle on the ER)] -->|SOL/USD, Pyth Lazer| D[Draft Night]
+  O[(MagicBlock Pricing Oracle on the ER)] -->|Pyth Lazer| D[Draft Night, Chart Rider, Vault Heist]
 ```
 
 - **Who can write:** only the config admin, which is the app's scorer key (`76ecKf5hFRbGDHnzV9pyoS1pEh2MkyRBf6mgcQ847vum`);
@@ -82,8 +84,8 @@ flowchart LR
 | Test board (app 15, 20261216), delegated: owner on Solana is MagicBlock's delegation program, data on the ER | [`H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD`](https://explorer.solana.com/address/H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD?cluster=devnet) |
 | Day seed request 20261216 (VRF, not fulfilled) | [`8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs`](https://explorer.solana.com/address/8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs?cluster=devnet) |
 
-Read on 16 December 2026 at 05:18 UTC from `api.devnet.solana.com` and `devnet.magicblock.app`. The Daily Run board of a
-day is opened by the first verified run of that day; its address is the PDA above with app 0.
+Read on 16 December 2026 at 07:12 UTC from `api.devnet.solana.com` and `devnet.magicblock.app`. A game's board for a day
+is opened by the first verified run or booked win of that day; its address is the PDA above with that game's app id.
 
 ## Are the numbers right, and is the risk handled?
 
@@ -92,7 +94,7 @@ day is opened by the first verified run of that day; its address is the PDA abov
   falls back to database numbers.
 - **A dash rather than a number.** No board, no RPC answer, or an unknown player shows "—" and a reason
   (`not_configured`, `no_board`, `unreachable`), never a made-up row.
-- **The price you trade on is the oracle's.** Draft Night opens and closes every call at the Pyth Lazer price that
+- **The price you play on is the oracle's.** Draft Night opens and closes every call at the Pyth Lazer price that
   MagicBlock's oracle writes on the ER, the same account an on-chain round would read. The candles behind it come from
   Binance USD-M and can differ by a few basis points; the lines follow the oracle.
 - **The seed says where it came from.** A VRF seed counts only if it arrives within 30 minutes after 00:00 UTC; otherwise
@@ -101,6 +103,21 @@ day is opened by the first verified run of that day; its address is the PDA abov
   paid out, never moved between players, at most 300 per grant. `CHART_PTS_CLOSED` in the program pins this.
 - **Pinned addresses.** The oracle's price accounts are fixed in code and re-derived in a test, since anyone can create
   look-alike accounts.
+
+## Screenshots
+
+Live on the preview, 16 December 2026, about 05:40 UTC, recorded for the demo video. Prices and the chart are live
+values from that moment; Draft Night is in practice mode ($1,000 simulated, no leverage).
+
+![ChartRunner OS home row](docs/screenshots/home.png)
+
+![App Store: each game lists what it uses on MagicBlock](docs/screenshots/app-store.png)
+
+![Draft Night: SOL/USD from the MagicBlock oracle (Pyth Lazer), long with TP and SL](docs/screenshots/draft-night-oracle.png)
+
+![Arcade Duel on today's chart](docs/screenshots/arcade-duel.png)
+
+![chartrunner_arcade on the Solana explorer (devnet)](docs/screenshots/devnet-program-explorer.png)
 
 ## Build and test
 
