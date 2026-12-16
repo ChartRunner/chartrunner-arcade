@@ -7,8 +7,8 @@ Ephemeral Rollup and are committed back to Solana devnet.
 
 Built for MagicBlock's **Solana Blitz v11** ("Play the Market: Entertainment Finance").
 
-- **Live demo (no wallet, no login needed to play):** https://chartrunner-app-git-feat-chartrunner-os-skeleton-chart-runner.vercel.app/daily
-- **Video (≤ 3 min):** _link follows_
+- **Live demo (no wallet, no login needed to play):** https://app.chartrunner.xyz/minigames
+- **Video (≤ 3 min):** https://youtu.be/IVS1uFVKxKE
 - **Program on devnet:** [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet)
 
 > Devnet only. Chart Pts only: game points with no money value. Nothing here trades, takes a stake or pays out.
@@ -19,7 +19,7 @@ ChartRunner (a gamified trading app on Solana, app.chartrunner.xyz) existed befo
 Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 
 - **ChartRunner OS**, the console shell: home row, App Store, BOARD, manual, shared end card. It lives in ChartRunner's
-  private app repository behind the feature switch `blitz`, which is on only for the preview linked above.
+  private app repository and is live in its production app at app.chartrunner.xyz/minigames since 16 December 2026.
 - **Five new games** on the chart scene: Arcade Duel, Chart Rider, Vault Heist, Pack Battles, Draft Night.
 - **This program** with its daily boards and the day-seed request, and the app's server code that writes to it
   (`apps/web/lib/arcade/` in the private app).
@@ -106,7 +106,7 @@ is opened by the first verified run or booked win of that day; its address is th
 
 ## Screenshots
 
-Live on the preview, 16 December 2026, about 05:40 UTC, recorded for the demo video. Prices and the chart are live
+On the pre-release preview of the same code, 16 December 2026, about 05:40 UTC, recorded for the demo video. Prices and the chart are live
 values from that moment; Draft Night is in practice mode ($1,000 simulated, no leverage).
 
 ![ChartRunner OS home row](docs/screenshots/home.png)
