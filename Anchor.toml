@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.devnet]
-chartrunner_arcade = "CRArcade11111111111111111111111111111111111"
+chartrunner_arcade = "hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP"
 
 [provider]
 cluster = "devnet"

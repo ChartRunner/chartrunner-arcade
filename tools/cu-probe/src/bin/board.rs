@@ -33,7 +33,7 @@ fn entries(list: &[(&str, u64, u8)]) -> Vec<u8> {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let program_id = Pubkey::from_str("CRArcade11111111111111111111111111111111111").unwrap();
+    let program_id = Pubkey::from_str("hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP").unwrap();
     let system = Pubkey::from_str(SYSTEM).unwrap();
     let mut svm = LiteSVM::new();
     svm.add_program_from_file(program_id, &a[1]).unwrap();

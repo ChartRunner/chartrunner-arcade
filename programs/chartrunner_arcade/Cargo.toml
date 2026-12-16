@@ -18,16 +18,12 @@ idl-build = ["anchor-lang/idl-build"]
 anchor-debug = []
 custom-heap = []
 custom-panic = []
-# Test builds only: lets `tick` run without a Hydra crank, to measure its compute units. Never deploy with it.
-cu-probe = []
 
 [dependencies]
 anchor-lang = { version = "=1.0.2", features = ["init-if-needed"] }
 # Same SDK revision as MagicBlock's crank-counter example (Hydra cranks are not on crates.io in the 0.16 line).
 ephemeral-rollups-sdk = { git = "https://github.com/magicblock-labs/ephemeral-rollups-sdk.git", rev = "6e13c390184640494c5430d8473df3d94cc765ee", features = ["anchor", "crank", "vrf"] }
-hydra-api = "0.2"
 session-keys = { version = "3.1.1", features = ["no-entrypoint"] }
-duel-core = { path = "../../crates/duel-core" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

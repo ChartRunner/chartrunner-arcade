@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/duel-core", "programs/chartrunner_arcade"]
+members = ["programs/chartrunner_arcade"]
 resolver = "2"
 
 [profile.release]
