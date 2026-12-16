@@ -19,7 +19,7 @@
 //! submit_scores (the app server, after its replay) … close_board (commit + undelegate after the UTC day).
 
 use anchor_lang::prelude::*;
-use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf};
+use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf, vrf_callback};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
 use ephemeral_rollups_sdk::vrf::consts::program_identity_pubkey;
@@ -28,6 +28,8 @@ use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
 use session_keys::{SessionTokenV2, ValidityCheckerV2};
 
 pub mod board;
+pub mod seed;
+use seed::{day_start, DAY_SEED, SEED_LEAD_SECONDS};
 use board::{merge, valid_day, BoardEntry, BOARD_SEED, BOARD_SIZE, MAX_APP};
 
 declare_id!("hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP");
@@ -232,6 +234,41 @@ pub mod chartrunner_arcade {
         Ok(())
     }
 
+    /// Base layer, admin, from `SEED_LEAD_SECONDS` before the day: ask MagicBlock VRF for the Daily Run seed of `day`.
+    /// Creates the `DaySeed` PDA on the first call; may be repeated until the callback has filled it (a lost request).
+    pub fn request_day_seed(ctx: Context<RequestDaySeed>, day: u32) -> Result<()> {
+        require!(valid_day(day), ArcadeError::BadBoard);
+        require!(Clock::get()?.unix_timestamp >= day_start(day) - SEED_LEAD_SECONDS, ArcadeError::TooEarly);
+        let s = &mut ctx.accounts.day_seed;
+        require!(s.filled_at == 0, ArcadeError::SeedFilled);
+        s.day = day;
+        s.bump = ctx.bumps.day_seed;
+        s.requested_at = Clock::get()?.unix_timestamp;
+        let ix = create_request_randomness_ix_const(
+            RequestRandomnessParams {
+                payer: ctx.accounts.admin.key(),
+                oracle_queue: ctx.accounts.oracle_queue.key(),
+                callback_program_id: ID,
+                callback_discriminator: instruction::DaySeedCallback::DISCRIMINATOR.to_vec(),
+                caller_seed: day_start(day).to_le_bytes().repeat(4).try_into().unwrap_or([0; 32]),
+                accounts_metas: Some(vec![SerializableAccountMeta { pubkey: s.key(), is_signer: false, is_writable: true }]),
+                ..Default::default()
+            },
+            PROGRAM_IDENTITY,
+        );
+        ctx.accounts.invoke_signed_vrf(&ctx.accounts.admin.to_account_info(), &ix)?;
+        Ok(())
+    }
+
+    /// VRF callback: the day's seed is in and never changes again.
+    pub fn day_seed_callback(ctx: Context<DaySeedCallback>, randomness: [u8; 32]) -> Result<()> {
+        let s = &mut ctx.accounts.day_seed;
+        require!(s.filled_at == 0, ArcadeError::SeedFilled);
+        s.seed = randomness;
+        s.filled_at = Clock::get()?.unix_timestamp;
+        Ok(())
+    }
+
     /// On the ER after the day, admin: freeze the board, commit it to Solana and give it back to the base layer.
     pub fn close_board(ctx: Context<CloseBoard>) -> Result<()> {
         let clock = Clock::get()?;
@@ -324,6 +361,42 @@ pub struct DayBoard {
     pub bump: u8,
 }
 
+#[account]
+#[derive(InitSpace)]
+pub struct DaySeed {
+    /// UTC date as YYYYMMDD.
+    pub day: u32,
+    /// VRF output; the app's simulation seed is its first four bytes, little endian (seed::sim_seed).
+    pub seed: [u8; 32],
+    pub requested_at: i64,
+    /// 0 until the VRF callback has run.
+    pub filled_at: i64,
+    pub bump: u8,
+}
+
+#[vrf]
+#[derive(Accounts)]
+#[instruction(day: u32)]
+pub struct RequestDaySeed<'info> {
+    #[account(mut, address = config.admin @ ArcadeError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(init_if_needed, payer = admin, space = 8 + DaySeed::INIT_SPACE, seeds = [DAY_SEED, &day.to_le_bytes()], bump)]
+    pub day_seed: Account<'info, DaySeed>,
+    /// CHECK: validated by the VRF program.
+    #[account(mut)]
+    pub oracle_queue: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[vrf_callback]
+#[derive(Accounts)]
+pub struct DaySeedCallback<'info> {
+    #[account(mut, seeds = [DAY_SEED, &day_seed.day.to_le_bytes()], bump = day_seed.bump)]
+    pub day_seed: Account<'info, DaySeed>,
+}
+
 #[event]
 pub struct DuelRecorded {
     pub round: Pubkey,
@@ -393,11 +466,11 @@ pub struct RequestSeed<'info> {
     pub oracle_queue: UncheckedAccount<'info>,
 }
 
+/// `#[vrf]` requests are scoped: the VRF program signs the callback with this program's scoped identity, which
+/// `#[vrf_callback]` adds and checks as `vrf_program_identity`.
+#[vrf_callback]
 #[derive(Accounts)]
 pub struct SeedCallback<'info> {
-    /// Only the VRF program signs with its identity.
-    #[account(address = ephemeral_rollups_sdk::vrf::consts::VRF_PROGRAM_IDENTITY)]
-    pub vrf_program_identity: Signer<'info>,
     #[account(mut)]
     pub round: Account<'info, DuelRound>,
 }
@@ -498,6 +571,10 @@ pub enum ArcadeError {
     BadBoard,
     #[msg("The board of this day is closed")]
     BoardClosed,
+    #[msg("The day has not begun yet")]
+    TooEarly,
+    #[msg("The day's seed is already drawn")]
+    SeedFilled,
 }
 
 #[cfg(test)]
