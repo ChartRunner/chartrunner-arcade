@@ -68,3 +68,23 @@ Never deploy a `cu-probe` build.
 The program id in `declare_id!` and `Anchor.toml` is a placeholder. Before the first deploy: `anchor keys sync` (writes the
 id of `target/deploy/chartrunner_arcade-keypair.json`), build, `solana program deploy --url devnet`. Then
 `init_config` with the server's admin key. Keypairs are never committed.
+
+## Daily boards (board.rs)
+
+"Server prüft, Chain zählt" (Julian, 16.12.2026): the app server replays every run as today and only then writes the
+verified result into a board PDA per app and UTC day (`["board", app u8, YYYYMMDD u32 le]`, top 20, one place per
+player, `lower_wins` for time boards).
+
+```text
+base layer: open_board (admin) → delegate_board (admin, validator commits every commit_frequency_ms)
+ER:         submit_scores (admin = the app's scorer key, after the replay) … close_board (after the UTC day: commit + undelegate)
+```
+
+Players are `sha256("chartrunner-arcade:player:" + app user id)`, so nobody needs a wallet and no user id is public; the
+app maps the hash back to a name. Boards hold scores, no Chart Pts and nothing of value.
+
+Test vectors for the app's encoder: `test-vectors/board.json`, written by
+`cd tools/cu-probe && cargo +1.97.1 run --release --bin board -- ../../target/deploy/chartrunner_arcade.so ../../test-vectors/board.json`
+(LiteSVM: init_config 6,478 CU, open_board 8,989 CU, submit_scores 7,112 / 7,151 CU, a stranger's write is refused).
+The periodic commit comes from the delegation's `commit_frequency_ms` instead of a Hydra crank: a crank-run commit needs a
+delegated payer plus the magic fee vault, which cannot be tested outside a live ER.

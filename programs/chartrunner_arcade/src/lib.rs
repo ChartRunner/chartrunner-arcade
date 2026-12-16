@@ -13,6 +13,9 @@
 //! base layer: settle (pot to the winner, refund on a draw; the app's server reads this for chart_ledger)
 //! ```
 //!
+//! DAILY BOARDS (board.rs): open_board → delegate_board (validator commits every `commit_frequency_ms`) →
+//! submit_scores (server, after its replay) … close_board (commit + undelegate after the UTC day).
+//!
 //! The referee is `duel_core::step`, the same rules the app runs (checked against recorded app matches).
 
 use anchor_lang::prelude::*;
@@ -31,6 +34,9 @@ use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
 use hydra_api::instruction::{SchedMeta, ScheduledIx};
 use hydra_api::state::{crank_account_size, region_len_for};
 use session_keys::{SessionTokenV2, ValidityCheckerV2};
+
+pub mod board;
+use board::{merge, valid_day, BoardEntry, BOARD_SEED, BOARD_SIZE, MAX_APP};
 
 // Placeholder: `anchor keys sync` writes the real program id before the first devnet deploy.
 declare_id!("CRArcade11111111111111111111111111111111111");
@@ -280,6 +286,60 @@ pub mod chartrunner_arcade {
             ctx.accounts.magic_program.to_account_info(),
         )
         .commit_and_undelegate(&[ctx.accounts.duel.to_account_info()])
+        .build_and_invoke()?;
+        Ok(())
+    }
+
+    // ---- Daily boards (board.rs): the server verifies, the chain counts ----
+
+    /// Base layer, admin: the board of one app and UTC day (YYYYMMDD). `lower_wins` for time boards (Daily Race).
+    pub fn open_board(ctx: Context<OpenBoard>, app: u8, day: u32, lower_wins: bool) -> Result<()> {
+        require!(app <= MAX_APP, ArcadeError::BadBoard);
+        require!(valid_day(day), ArcadeError::BadBoard);
+        let b = &mut ctx.accounts.board;
+        b.app = app;
+        b.day = day;
+        b.lower_wins = lower_wins;
+        b.closed = false;
+        b.submissions = 0;
+        b.entries = Vec::new();
+        b.bump = ctx.bumps.board;
+        Ok(())
+    }
+
+    /// Base layer, admin: hand the board to the ER for the day. The validator commits it to Solana every
+    /// `commit_frequency_ms` (the app's daily commit, or shorter), so the base layer never lags far behind.
+    pub fn delegate_board(ctx: Context<DelegateBoard>, app: u8, day: u32, commit_frequency_ms: u32) -> Result<()> {
+        require!(commit_frequency_ms >= 60_000, ArcadeError::BadBoard);
+        ctx.accounts.delegate_pda(
+            &ctx.accounts.admin,
+            &[BOARD_SEED, &[app], &day.to_le_bytes()],
+            DelegateConfig { commit_frequency_ms, validator: ctx.remaining_accounts.first().map(|a| a.key()) },
+        )?;
+        Ok(())
+    }
+
+    /// On the ER (or the base layer before delegation), admin only: results the server has already replayed and verified.
+    pub fn submit_scores(ctx: Context<SubmitScores>, scores: Vec<BoardEntry>) -> Result<()> {
+        require!(!scores.is_empty() && scores.len() <= BOARD_SIZE, ArcadeError::BadBoard);
+        let b = &mut ctx.accounts.board;
+        require!(!b.closed, ArcadeError::BoardClosed);
+        let lower = b.lower_wins;
+        merge(&mut b.entries, &scores, lower, BOARD_SIZE);
+        b.submissions = b.submissions.saturating_add(scores.len() as u32);
+        Ok(())
+    }
+
+    /// On the ER after the day, admin: freeze the board, commit it to Solana and give it back to the base layer.
+    pub fn close_board(ctx: Context<CloseBoard>) -> Result<()> {
+        ctx.accounts.board.closed = true;
+        ctx.accounts.board.exit(&crate::ID)?;
+        MagicIntentBundleBuilder::new(
+            ctx.accounts.admin.to_account_info(),
+            ctx.accounts.magic_context.to_account_info(),
+            ctx.accounts.magic_program.to_account_info(),
+        )
+        .commit_and_undelegate(&[ctx.accounts.board.to_account_info()])
         .build_and_invoke()?;
         Ok(())
     }
@@ -607,6 +667,67 @@ pub struct Settle<'info> {
     pub player1: Account<'info, Player>,
 }
 
+#[account]
+#[derive(InitSpace)]
+pub struct DayBoard {
+    pub app: u8,
+    /// UTC date as YYYYMMDD.
+    pub day: u32,
+    pub lower_wins: bool,
+    pub closed: bool,
+    /// Verified results the server sent (including ones that did not change the board).
+    pub submissions: u32,
+    #[max_len(BOARD_SIZE)]
+    pub entries: Vec<BoardEntry>,
+    pub bump: u8,
+}
+
+#[derive(Accounts)]
+#[instruction(app: u8, day: u32)]
+pub struct OpenBoard<'info> {
+    #[account(mut, address = config.admin @ ArcadeError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(init, payer = admin, space = 8 + DayBoard::INIT_SPACE, seeds = [BOARD_SEED, &[app], &day.to_le_bytes()], bump)]
+    pub board: Account<'info, DayBoard>,
+    pub system_program: Program<'info, System>,
+}
+
+#[delegate]
+#[derive(Accounts)]
+#[instruction(app: u8, day: u32)]
+pub struct DelegateBoard<'info> {
+    #[account(mut, address = config.admin @ ArcadeError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: the board PDA of (app, day); the seeds are checked, the delegation CPI owns it afterwards.
+    #[account(mut, del, seeds = [BOARD_SEED, &[app], &day.to_le_bytes()], bump)]
+    pub pda: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SubmitScores<'info> {
+    #[account(address = config.admin @ ArcadeError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [BOARD_SEED, &[board.app], &board.day.to_le_bytes()], bump = board.bump)]
+    pub board: Account<'info, DayBoard>,
+}
+
+#[commit]
+#[derive(Accounts)]
+pub struct CloseBoard<'info> {
+    #[account(mut, address = config.admin @ ArcadeError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [BOARD_SEED, &[board.app], &board.day.to_le_bytes()], bump = board.bump)]
+    pub board: Account<'info, DayBoard>,
+}
+
 #[error_code]
 pub enum ArcadeError {
     #[msg("Chart Pts must stay a closed loop")]
@@ -639,6 +760,10 @@ pub enum ArcadeError {
     StateTooLarge,
     #[msg("Arithmetic overflow")]
     Overflow,
+    #[msg("Board app, day or batch invalid")]
+    BadBoard,
+    #[msg("The board of this day is closed")]
+    BoardClosed,
 }
 
 #[cfg(test)]
@@ -705,6 +830,11 @@ mod tests {
     fn match_account_fits() {
         assert!(duel_core::SLOTS <= 220);
         assert!(8 + DuelMatch::INIT_SPACE < 10_240, "{}", DuelMatch::INIT_SPACE);
+    }
+
+    #[test]
+    fn board_account_fits() {
+        assert!(8 + DayBoard::INIT_SPACE < 10_240, "{}", DayBoard::INIT_SPACE);
     }
 
     #[test]
