@@ -1,0 +1,13 @@
+[toolchain]
+anchor_version = "1.0.2"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.devnet]
+chartrunner_arcade = "hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP"
+
+[provider]
+cluster = "devnet"
+wallet = "~/.config/solana/id.json"
