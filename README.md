@@ -11,7 +11,9 @@ Built for MagicBlock's **Solana Blitz v11** ("Play the Market: Entertainment Fin
 - **Video (≤ 3 min):** _link follows_
 - **Program on devnet:** [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet)
 
-> Devnet only. Chart Pts only: game points with no money value. Nothing here trades, takes a stake or pays out.
+> Devnet only. Chart Pts only: game points with no money value. The deployed program trades nothing, takes no stake and
+> pays nothing out. Pot code for later exists only behind a build feature that the deployed program is built without
+> (see [Prepared, not deployed: stakes](#prepared-not-deployed-stakes)).
 
 ## Built from 15 December 2026
 
@@ -130,6 +132,44 @@ Test vectors for the app's encoder: `test-vectors/board.json`, written by
 | ER | `submit_scores(entries)`, `close_board` | verified scores; commit + undelegate after the day |
 | Solana | `request_day_seed(day)` → `day_seed_callback` | VRF seed of the day |
 | Solana / ER | `create_round`, `delegate_round`, `request_seed`, `seed_callback`, `report`, `finish`, `record` | duel rounds: deployed, not used by the app yet |
+
+## Prepared, not deployed: stakes
+
+`src/stakes.rs` holds pots for real stakes in Arcade Duel, Vault Heist, Pack Battles and Draft Night. It is **not part of
+the hackathon entry**: the code is compiled only with the cargo feature `stakes`, which the default build (and so the
+program on devnet) does not have; there it answers `InstructionFallbackNotFound`. No app screen calls it.
+
+- **No custody.** A stake goes from the player's own wallet into the pot PDA `["pot", creator, id u64 le]` (SPL tokens:
+  its vault `["vault", pot]`). Nobody holds a key to either. Money leaves only by the rules below.
+- **Payout only by result.** `settle_pot(winners, shares)` is signed by the pot's referee (the app server after its
+  replay). It may only name seated players, shares must sum to 100 %, and every recipient account is checked against the
+  seat (wallet for SOL, the player's own token account for SPL). The referee cannot withdraw.
+- **Refund by timeout.** After `refund_after` (10 min to 7 days after the join window) only `refund_pot` works, and anyone
+  may trigger it; every player gets the full stake back. The same holds when the join window ends with fewer than two
+  players.
+- **Two switches.** The build feature, then `StakeConfig.enabled`, which `init_stake_config` sets to `false`. Off blocks
+  new pots and seats only: settling, refunds and leaving keep working, so switching off never traps a stake.
+- **Currencies:** SOL and classic SPL tokens on an allowlist in the config (planned: USDC). Token-2022 mints are refused.
+- **Fee:** basis points in the config, 0 by default, hard cap 10 %. The pot copies fee, fee wallet and referee when it
+  opens, so they cannot change under the players.
+
+| Instruction | Who | What it does |
+|---|---|---|
+| `init_stake_config(referee, fee_wallet)`, `set_stake_config(enabled, referee, fee_bps, fee_wallet, mints)` | admin | the switch and the settings |
+| `open_pot(id, game, stake, seats, join_until, refund_after)`, `open_token_pot(…)` | creator | a pot for game 2/4/5/6, 2–16 seats |
+| `join_pot`, `leave_pot` | player (wallet signature) | pay the stake in; take it back while the pot is open |
+| `lock_pot` | creator | close the seats early (at least two players) |
+| `settle_pot(winners, shares)` | referee | fee, then the winners; pot and vault close, rent back to the creator |
+| `refund_pot` | anyone, once due | every stake back; pot and vault close |
+
+Checked in LiteSVM: `cargo-build-sbf … --features stakes`, then
+`cd tools/cu-probe && cargo +1.97.1 run --release --bin stakes -- ../../target/deploy/chartrunner_arcade.so` (42 checks:
+off switch, wrong referee, foreign recipients, fee cap, leave, lock, refund with the switch off, a USDC-like SPL pot).
+
+**Before any mainnet use:** a legal review (gambling and skill-game law, licence, KYC and age, geo blocks, terms) and an
+independent audit of this program. The result path also needs more than one server key: today the referee is a single
+key, so a dishonest or stolen referee key could pay the wrong seated player. A result committed from the Ephemeral
+Rollup round is the planned next step.
 
 ## Licence
 

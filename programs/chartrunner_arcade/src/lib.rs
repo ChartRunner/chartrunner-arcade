@@ -29,6 +29,9 @@ use session_keys::{SessionTokenV2, ValidityCheckerV2};
 
 pub mod board;
 pub mod seed;
+pub mod stakes;
+#[cfg(feature = "stakes")]
+pub use stakes::*;
 use seed::{day_start, DAY_SEED, SEED_LEAD_SECONDS};
 use board::{merge, valid_day, BoardEntry, BOARD_SEED, BOARD_SIZE, MAX_APP};
 
@@ -284,6 +287,53 @@ pub mod chartrunner_arcade {
         .commit_and_undelegate(&[ctx.accounts.board.to_account_info()])
         .build_and_invoke()?;
         Ok(())
+    }
+
+    // ---- STAKES (stakes.rs): prepared, not live. Only with the cargo feature `stakes`, then off until the config says on ----
+
+    #[cfg(feature = "stakes")]
+    pub fn init_stake_config(ctx: Context<InitStakeConfig>, referee: Pubkey, fee_wallet: Pubkey) -> Result<()> {
+        stakes::do_init_stake_config(ctx, referee, fee_wallet)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn set_stake_config(ctx: Context<SetStakeConfig>, enabled: bool, referee: Pubkey, fee_bps: u16, fee_wallet: Pubkey, mints: Vec<Pubkey>) -> Result<()> {
+        stakes::do_set_stake_config(ctx, enabled, referee, fee_bps, fee_wallet, mints)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn open_pot(ctx: Context<OpenPot>, id: u64, game: u8, stake: u64, seats: u8, join_until: i64, refund_after: i64) -> Result<()> {
+        stakes::do_open_pot(ctx, id, game, stake, seats, join_until, refund_after)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn open_token_pot(ctx: Context<OpenTokenPot>, id: u64, game: u8, stake: u64, seats: u8, join_until: i64, refund_after: i64) -> Result<()> {
+        stakes::do_open_token_pot(ctx, id, game, stake, seats, join_until, refund_after)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn join_pot(ctx: Context<JoinPot>) -> Result<()> {
+        stakes::do_join_pot(ctx)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn leave_pot(ctx: Context<LeavePot>) -> Result<()> {
+        stakes::do_leave_pot(ctx)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn lock_pot(ctx: Context<LockPot>) -> Result<()> {
+        stakes::do_lock_pot(ctx)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn settle_pot<'info>(ctx: Context<'info, SettlePot<'info>>, winners: Vec<u8>, shares: Vec<u16>) -> Result<()> {
+        stakes::do_settle_pot(ctx, winners, shares)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn refund_pot<'info>(ctx: Context<'info, RefundPot<'info>>) -> Result<()> {
+        stakes::do_refund_pot(ctx)
     }
 }
 
@@ -575,6 +625,35 @@ pub enum ArcadeError {
     TooEarly,
     #[msg("The day's seed is already drawn")]
     SeedFilled,
+    // STAKES (feature `stakes`); appended so the codes above stay the same.
+    #[msg("Stakes are switched off")]
+    StakesOff,
+    #[msg("This currency is not allowed for pots")]
+    MintNotAllowed,
+    #[msg("Pot game, seats, stake or timing invalid")]
+    BadPot,
+    #[msg("Fee above the hard cap")]
+    FeeTooHigh,
+    #[msg("The pot takes no more players")]
+    PotClosed,
+    #[msg("All seats are taken")]
+    PotFull,
+    #[msg("Already seated in this pot")]
+    AlreadySeated,
+    #[msg("Not seated in this pot")]
+    NotSeated,
+    #[msg("Only the pot's creator may do this")]
+    NotYourPot,
+    #[msg("The pot is not ready for a result")]
+    PotNotReady,
+    #[msg("Only the pot's referee may report the result")]
+    NotReferee,
+    #[msg("The referee's time is over; the pot can only be refunded")]
+    RefundDue,
+    #[msg("The refund is not due yet")]
+    RefundNotDue,
+    #[msg("Recipient accounts do not match the seats")]
+    WrongRecipients,
 }
 
 #[cfg(test)]
