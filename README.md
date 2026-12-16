@@ -30,13 +30,18 @@ server mirrors Chart Pts earned in the app).
 
 ```bash
 cargo test
-cargo-build-sbf --manifest-path programs/chartrunner_arcade/Cargo.toml   # Agave 3.1.8 or newer (platform tools v1.52)
+cargo-build-sbf --tools-version v1.54 --arch v3 --manifest-path programs/chartrunner_arcade/Cargo.toml
+solana program deploy target/deploy/chartrunner_arcade.so --program-id <program.json> -k <deployer.json> -u devnet   # CLI 4.5 or newer
 ```
+
+Devnet (Agave 4.x) accepts only SBPF v3 for new deployments (SIMD-0500 disables v0, v1 and v2), and only platform tools
+v1.54+ ship the `sbpfv3` target. CLI 3.x cannot parse a v3 ELF; use the 4.5 CLI to deploy.
 
 The lockfile starts from MagicBlock's crank-counter example (Anchor 1.0.2, SDK at the same git revision): newer
 Anchor releases pull crates that the platform tools' Cargo cannot parse yet.
 
-Devnet program id: `hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`.
+Devnet program id: `hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP` (deployed 16.12.2026, 419,024 bytes, SBPF v3; config admin
+`76ecKf5hFRbGDHnzV9pyoS1pEh2MkyRBf6mgcQ847vum`).
 
 ## Daily boards (board.rs)
 
