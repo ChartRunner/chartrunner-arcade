@@ -18,11 +18,14 @@ idl-build = ["anchor-lang/idl-build"]
 anchor-debug = []
 custom-heap = []
 custom-panic = []
+# Prepared real-money pots (stakes.rs). Not in the default build, so not in the deployed program. Devnet only.
+stakes = ["dep:anchor-spl"]
 
 [dependencies]
 anchor-lang = { version = "=1.0.2", features = ["init-if-needed"] }
 # Same SDK revision as MagicBlock's crank-counter example (Hydra cranks are not on crates.io in the 0.16 line).
 ephemeral-rollups-sdk = { git = "https://github.com/magicblock-labs/ephemeral-rollups-sdk.git", rev = "6e13c390184640494c5430d8473df3d94cc765ee", features = ["anchor", "crank", "vrf"] }
+anchor-spl = { version = "=1.0.2", optional = true, default-features = false, features = ["token", "associated_token"] }
 session-keys = { version = "3.1.1", features = ["no-entrypoint"] }
 
 [lints.rust]
