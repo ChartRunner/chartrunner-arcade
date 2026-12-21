@@ -160,6 +160,10 @@ Test vectors for the app's encoder: `test-vectors/board.json`, written by
 `cd tools/cu-probe && cargo +1.97.1 run --release --bin board -- ../../target/deploy/chartrunner_arcade.so ../../test-vectors/board.json`
 (LiteSVM: init_config 6,478 CU, open_board 9,274 CU, submit_scores 7,392 / 7,431 CU, a stranger's write is refused).
 
+VRF callbacks: `cd tools/cu-probe && cargo +1.97.1 run --release --bin vrf -- ../../target/deploy/chartrunner_arcade.so`
+(LiteSVM, within the oracle's 300,000 CU: `day_seed_callback` 4,016 CU, `seed_callback` 2,833 CU, a foreign signer is refused.
+The build deployed on 16 December 2026 fails this check: both callbacks run out of compute).
+
 ## Instructions
 
 | Where | Instruction | What it does |

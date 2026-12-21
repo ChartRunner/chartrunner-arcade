@@ -22,7 +22,7 @@ use anchor_lang::prelude::*;
 use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral, vrf, vrf_callback};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
-use ephemeral_rollups_sdk::vrf::consts::program_identity_pubkey;
+use ephemeral_rollups_sdk::vrf::consts::{program_identity_pubkey, scoped_vrf_identity_const};
 use ephemeral_rollups_sdk::vrf::instructions::{create_request_randomness_ix_const, RequestRandomnessParams};
 use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
 use session_keys::{SessionTokenV2, ValidityCheckerV2};
@@ -39,6 +39,11 @@ declare_id!("hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP");
 
 /// This program's VRF identity (the request is signed with it; the callback comes back from the VRF program).
 const PROGRAM_IDENTITY: Pubkey = program_identity_pubkey(&ID);
+
+/// The identity the VRF program signs our callbacks with (scoped to this program). A `const` on purpose: the field that
+/// `#[vrf_callback]` adds by itself derives this PDA at runtime, which no compute limit covers, so no callback ever ran
+/// (devnet, 16-21 Dec 2026). Every callback struct therefore declares `vrf_program_identity` first, with this address.
+pub const VRF_CALLBACK_IDENTITY: Pubkey = Pubkey::new_from_array(scoped_vrf_identity_const(&ID).0);
 
 /// Chart Pts are a closed loop. Do not flip without a new legal review (plan blitz11, section 3).
 pub const CHART_PTS_CLOSED: bool = true;
@@ -443,6 +448,9 @@ pub struct RequestDaySeed<'info> {
 #[vrf_callback]
 #[derive(Accounts)]
 pub struct DaySeedCallback<'info> {
+    /// The VRF program's signature on the callback.
+    #[account(address = VRF_CALLBACK_IDENTITY)]
+    pub vrf_program_identity: Signer<'info>,
     #[account(mut, seeds = [DAY_SEED, &day_seed.day.to_le_bytes()], bump = day_seed.bump)]
     pub day_seed: Account<'info, DaySeed>,
 }
@@ -517,10 +525,13 @@ pub struct RequestSeed<'info> {
 }
 
 /// `#[vrf]` requests are scoped: the VRF program signs the callback with this program's scoped identity, which
-/// `#[vrf_callback]` adds and checks as `vrf_program_identity`.
+/// is checked here as `vrf_program_identity` (declared by hand, see `VRF_CALLBACK_IDENTITY`).
 #[vrf_callback]
 #[derive(Accounts)]
 pub struct SeedCallback<'info> {
+    /// The VRF program's signature on the callback.
+    #[account(address = VRF_CALLBACK_IDENTITY)]
+    pub vrf_program_identity: Signer<'info>,
     #[account(mut)]
     pub round: Account<'info, DuelRound>,
 }
