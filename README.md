@@ -10,6 +10,14 @@ Built for MagicBlock's **Solana Blitz v11** ("Play the Market: Entertainment Fin
 - **Live demo (no wallet, no login needed to play):** https://app.chartrunner.xyz/minigames
 - **Video (≤ 3 min):** https://youtu.be/IVS1uFVKxKE
 - **Program on devnet:** [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet)
+- **Multiplayer:** in Draft Night press **L** to open a room for up to eight players, share the code, others join with **R** (see [Multiplayer](#multiplayer))
+
+**Proof on chain:** one full board life on 17–18 December 2026 (Daily Run, day 20261217):
+[open on Solana](https://explorer.solana.com/tx/5u44RR1intwzZRt96mPAvQXyjgFkumr3HRTMuJ16W75hm9mQs684dB6EPdikW66dciv5w91hNZY5rJhUbYHmA5Vu?cluster=devnet) →
+[delegate to the ER](https://explorer.solana.com/tx/F3qT5nRY28hd3cdhg2iDTD9cqgCDdKnwDb5Cqo4jWkvQN4LCUCis8w3yBZuCEGJtRRdRkvoYLk9wWcHi6gM5Lnh?cluster=devnet) →
+[close on the ER](https://explorer.solana.com/tx/5qcRVCnGX7QU92H4ezFBdtz6sfuEbCZKNT9ose6tYZYHF9pMRWz54tJwXq4gxWBoRXye8NUbAbTLnXjppcDvFVuC?cluster=custom&customUrl=https%3A%2F%2Fdevnet.magicblock.app) →
+[board back on Solana](https://explorer.solana.com/address/CAaF2YRZYUrBUGHcAXXbJsKJ8CFmW9XMUmWFeAGQNJhe?cluster=devnet).
+A score written on the ER: [`submit_scores`](https://explorer.solana.com/tx/326DjqsGZFYND8BBksCz6QHszsRDpLfEthrEY3m1n7wd8Ar9v7aJcHpCPps2mVFBHpfigyP8R3eKFip7W8pJu5Mg?cluster=custom&customUrl=https%3A%2F%2Fdevnet.magicblock.app) (Tilt Run, same day).
 
 > Devnet only. Chart Pts only: game points with no money value. The deployed program trades nothing, takes no stake and
 > pays nothing out. Pot code for later exists only behind a build feature that the deployed program is built without
@@ -36,23 +44,35 @@ Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 | ④ | Chart Rider | 2:00 solo on a dirt bike: backflips score, long and short lanes. |
 | ⑤ | Vault Heist | First-person maze whose walls are the day's candles; reach the vault. |
 | ⑥ | Pack Battles | A card's price history plays out as a chart: which of three cards was it? |
-| ⑦ | Draft Night | Eight players, one live SOL chart: call long or short with take-profit and stop-loss. |
+| ⑦ | Draft Night | Up to eight players in a room, one live SOL chart: call long or short with take-profit and stop-loss. Bots fill empty seats. |
 | ⑧ | Lite, Tilt | The ChartRunner badge app in a Lua VM; tilt your phone to run the chart. |
 
-Every game has its own daily board on chain (app ids: Run 0, Race 1, the OS games 2–8). Run and Race write the score of
+Every game except Lite writes to its own daily board on chain (app ids: Run 0, Race 1, the OS games 2–7). Run and Race write the score of
 a run that the server replayed. The OS games write the day's **booked wins**: the Chart Pts the server booked for a win
 in its ledger. Their rounds still run on the device, so those values are recorded wins, not recomputed results.
 
+## Multiplayer
+
+| | Status |
+|---|---|
+| **Draft Night room** | **L** opens a room and shows its code, **R** joins by code. Up to eight players share one round: lobby, call, battle, result, rematch. Bots fill the empty seats, and without a room you play against bots. |
+| Other games | **L** / **R** open and join a room there too, but every player still plays their own round. |
+
+The host's browser runs the Draft Night round and sends its state to the others over ChartRunner's realtime rooms; it
+accepts a call only for a member's own seat and only while the call runs. Each player's call stays hidden until the
+battle. It is a practice game with simulated money. The room round is covered by unit tests; a round refereed on the
+Ephemeral Rollup is not built.
+
 ## How MagicBlock is used
 
-| What | Where | MagicBlock | Status (devnet, 16 Dec 2026) |
+| What | Where | MagicBlock | Status (devnet, 21 Dec 2026) |
 |---|---|---|---|
 | Daily board per game and UTC day: PDA `["board", app u8, YYYYMMDD u32 le]`, top 20, one place per player | `open_board` on Solana, `delegate_board` | **Ephemeral Rollup** delegation, validator commits every hour | runs; end-to-end on devnet with a test board, see below |
 | Scores written in real time | `submit_scores` on the ER, signed only by the app's scorer key | **Ephemeral Rollup** | runs; Run/Race after the replay check, OS games with the booked win |
-| Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | built; first close after the first app board's day ends |
-| In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=run\|race` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
+| Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | runs; boards of 15, 16, 17 and 19 Dec are closed and back on Solana |
+| In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=…` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
 | Live price in Draft Night, Chart Rider, Vault Heist | read in the browser from the oracle's price account on the devnet ER: Draft Night trades on it, Rider gives ×1.5 on a landing that matches the live direction, Heist +10 % for a crack in a rising market | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
-| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built; MagicBlock's devnet VRF oracle dropped our request of 20261216 from its queue without a callback, so the app uses its date formula and shows which seed it used |
+| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built, not working yet: requested every day, but no seed has been filled (16–21 Dec). In simulation our own `day_seed_callback` runs out of compute units, so the program needs a fix. Until then the app uses its date formula and shows which seed it used |
 
 Not built and not claimed: rounds refereed on the ER, Private ER, cranks, session keys, stakes of any kind. The duel
 round instructions (`create_round` … `record`) are in the deployed program but the app does not call them yet.
@@ -91,9 +111,10 @@ is opened by the first verified run or booked win of that day; its address is th
 
 ## Are the numbers right, and is the risk handled?
 
-- **The server checks, the chain counts.** A score reaches a board only after the server has replayed the run against the
-  day's chart (the app's existing `record_run` check). The board then holds what the chain holds; the BOARD screen never
-  falls back to database numbers.
+- **The server checks, the chain counts.** A Run or Race score reaches a board only after the server has replayed the run
+  against the day's chart (the app's existing `record_run` check); the OS games write booked wins, which are not replayed.
+  `GET /api/arcade/board` answers only with what the chain holds. The BOARD screen has one fallback: for Daily Run, while
+  there is no chain board, it shows the server-checked scores, labelled "NOT ON-CHAIN YET".
 - **A dash rather than a number.** No board, no RPC answer, or an unknown player shows "—" and a reason
   (`not_configured`, `no_board`, `unreachable`), never a made-up row.
 - **The price you play on is the oracle's.** Draft Night opens and closes every call at the Pyth Lazer price that
