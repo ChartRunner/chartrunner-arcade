@@ -29,7 +29,8 @@ ChartRunner (a gamified trading app on Solana, app.chartrunner.xyz) existed befo
 Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 
 - **ChartRunner OS**, the console shell: home row, App Store, BOARD, manual, shared end card. It lives in ChartRunner's
-  private app repository and is live in its production app at app.chartrunner.xyz/minigames since 16 December 2026.
+  private app repository and is live in its production app at app.chartrunner.xyz/minigames since 16 December 2026
+  (last update 22 December 2026).
 - **Five new games** on the chart scene: Arcade Duel, Chart Rider, Vault Heist, Pack Battles, Draft Night.
 - **This program** with its daily boards and the day-seed request, and the app's server code that writes to it
   (`apps/web/lib/arcade/` in the private app).
@@ -41,15 +42,17 @@ Run and Daily Race. Written for Blitz v11, from 15 December 2026 on:
 | ① | Daily Run (existing) | Run 2:00 over the chart: coins, jumps, stay alive. Scored on chain. |
 | ② | Daily Race (existing, hidden in the OS for now) | Reach 96 % of the chart; fastest time wins. Scored on chain. |
 | ③ | Arcade Duel | Survive 3:00 against waves of runner bots that shoot back. |
-| ④ | Chart Rider | 2:00 solo on a dirt bike: backflips score, long and short lanes. |
+| ④ | Chart Rider | 2:00 solo on a dirt bike: backflips score (hold **A** for one, **X** keeps spinning), long and short lanes. |
 | ⑤ | Vault Heist | First-person maze whose walls are the day's candles; reach the vault. |
 | ⑥ | Pack Battles | A card's price history plays out as a chart: which of three cards was it? |
-| ⑦ | Draft Night | Up to eight players in a room, one live SOL chart: call long or short with take-profit and stop-loss. Bots fill empty seats. |
+| ⑦ | Draft Night | Up to eight players in a room, one live SOL chart: decide long or short first, then set take-profit and stop-loss if you want. Bots fill empty seats. |
 | ⑧ | Lite, Tilt | The ChartRunner badge app in a Lua VM; tilt your phone to run the chart. |
 
 Every game except Lite writes to its own daily board on chain (app ids: Run 0, Race 1, the OS games 2–7). Run and Race write the score of
 a run that the server replayed. The OS games write the day's **booked wins**: the Chart Pts the server booked for a win
-in its ledger. Their rounds still run on the device, so those values are recorded wins, not recomputed results.
+in its ledger. Since 22 December 2026 a win counts only for a round that the server started, once per round and after a
+minimum round time, and it books a flat amount: 10 Chart Pts, up to 15 with a daily streak. The rounds themselves still
+run on the device, so those values are recorded wins, not recomputed results.
 
 ## Multiplayer
 
@@ -65,14 +68,14 @@ Ephemeral Rollup is not built.
 
 ## How MagicBlock is used
 
-| What | Where | MagicBlock | Status (devnet, 21 Dec 2026) |
+| What | Where | MagicBlock | Status (devnet, 22 Dec 2026) |
 |---|---|---|---|
 | Daily board per game and UTC day: PDA `["board", app u8, YYYYMMDD u32 le]`, top 20, one place per player | `open_board` on Solana, `delegate_board` | **Ephemeral Rollup** delegation, validator commits every hour | runs; end-to-end on devnet with a test board, see below |
 | Scores written in real time | `submit_scores` on the ER, signed only by the app's scorer key | **Ephemeral Rollup** | runs; Run/Race after the replay check, OS games with the booked win |
-| Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | runs; boards of 15, 16, 17 and 19 Dec are closed and back on Solana |
+| Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | runs; boards of 15, 16, 17, 19 and 21 Dec are closed and back on Solana |
 | In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=…` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
 | Live price in Draft Night, Chart Rider, Vault Heist | read in the browser from the oracle's price account on the devnet ER: Draft Night trades on it, Rider gives ×1.5 on a landing that matches the live direction, Heist +10 % for a crack in a rising market | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
-| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built, not working yet: requested every day, but no seed has been filled (16–21 Dec). In simulation our own `day_seed_callback` runs out of compute units, so the program needs a fix. Until then the app uses its date formula and shows which seed it used |
+| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built, not working yet: requested every day, but no seed has been filled (16–22 Dec). In simulation our own `day_seed_callback` runs out of compute units, so the program needs a fix. Until then the app uses its date formula and shows which seed it used |
 
 Not built and not claimed: rounds refereed on the ER, Private ER, cranks, session keys, stakes of any kind. The duel
 round instructions (`create_round` … `record`) are in the deployed program but the app does not call them yet.
@@ -130,7 +133,8 @@ is opened by the first verified run or booked win of that day; its address is th
 ## Screenshots
 
 On the pre-release preview of the same code, 16 December 2026, about 05:40 UTC, recorded for the demo video. Prices and the chart are live
-values from that moment; Draft Night is in practice mode ($1,000 simulated, no leverage).
+values from that moment; Draft Night is in practice mode ($1,000 simulated, no leverage). Draft Night's call screen has
+been reworked since: the long or short decision now comes first.
 
 ![ChartRunner OS home row](docs/screenshots/home.png)
 
