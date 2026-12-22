@@ -34,8 +34,10 @@ pub const MAX_FEE_BPS: u16 = 1_000;
 pub const MIN_REFUND_SECONDS: i64 = 10 * 60;
 pub const MAX_REFUND_SECONDS: i64 = 7 * 24 * 60 * 60;
 
-/// Games that may open a pot (board app ids in the app: duel 2, heist 4, packs 5, draft 6).
-pub const POT_GAMES: [u8; 4] = [2, 4, 5, 6];
+/// A ranked battle, one against one. Not a console game, so its id lies outside the board app ids (0..=board::MAX_APP).
+pub const RANKED_BATTLE: u8 = 16;
+/// Games that may open a pot (board app ids in the app: duel 2, heist 4, packs 5, draft 6), and the ranked battle.
+pub const POT_GAMES: [u8; 5] = [2, 4, 5, 6, RANKED_BATTLE];
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,7 @@ fn mul_bps(amount: u64, bps: u16) -> Result<u64, PayoutError> {
 pub fn valid_pot(game: u8, seats: u8, stake: u64, now: i64, join_until: i64, refund_after: i64) -> bool {
     POT_GAMES.contains(&game)
         && (MIN_SEATS..=MAX_SEATS as u8).contains(&seats)
+        && (game != RANKED_BATTLE || seats == 2)
         && stake > 0
         && join_until > now
         && refund_after >= join_until + MIN_REFUND_SECONDS
@@ -167,6 +170,9 @@ mod tests {
         assert!(valid_pot(2, 2, 1, now, now + 60, now + 60 + MIN_REFUND_SECONDS));
         assert!(!valid_pot(0, 2, 1, now, now + 60, now + 3_600), "Daily Run has no pots");
         assert!(!valid_pot(2, 1, 1, now, now + 60, now + 3_600), "one seat");
+        assert!(valid_pot(RANKED_BATTLE, 2, 1, now, now + 60, now + 3_600));
+        assert!(!valid_pot(RANKED_BATTLE, 3, 1, now, now + 60, now + 3_600), "a ranked battle has no groups");
+        assert!(RANKED_BATTLE > crate::board::MAX_APP, "no board app may take this id");
         assert!(!valid_pot(2, 17, 1, now, now + 60, now + 3_600), "too many seats");
         assert!(!valid_pot(2, 2, 0, now, now + 60, now + 3_600), "zero stake");
         assert!(!valid_pot(2, 2, 1, now, now, now + 3_600), "join window over");
@@ -248,6 +254,7 @@ mod chain {
         }
     }
 
+    /// Vault PDAs: `["vault", pot or prize]`.
     pub const VAULT_SEED: &[u8] = b"vault";
 
     #[event]
@@ -391,7 +398,8 @@ mod chain {
         pub token_program: Option<Program<'info, Token>>,
     }
 
-    /// Remaining accounts: one recipient per seated player, in seat order (wallet for SOL, token account for SPL).
+    /// Remaining accounts: one recipient per seated player, in seat order (wallet for SOL, token account for SPL). For an SPL
+    /// pot without players whose vault was sent tokens: a token account of the creator.
     #[derive(Accounts)]
     pub struct RefundPot<'info> {
         /// Anyone may trigger the refund once it is due; they pay only the fee.
@@ -437,6 +445,9 @@ mod chain {
         require!(c.mints.contains(&mint), ArcadeError::MintNotAllowed);
         let now = Clock::get()?.unix_timestamp;
         require!(valid_pot(game, seats, stake, now, join_until, refund_after), ArcadeError::BadPot);
+        // Solana refuses a payment that leaves the recipient below the rent minimum. With a smaller stake, one player with
+        // an empty wallet would block the refund of everyone.
+        require!(mint != SOL || stake >= Rent::get()?.minimum_balance(0), ArcadeError::BadPot);
         pot.creator = creator;
         pot.id = id;
         pot.game = game;
@@ -471,22 +482,15 @@ mod chain {
         pot.bump = ctx.bumps.pot;
         pot.vault_bump = ctx.bumps.vault;
         let pot_key = pot.key();
-        let vault_seeds: &[&[u8]] = &[VAULT_SEED, pot_key.as_ref(), &[ctx.bumps.vault]];
-        let space = anchor_spl::token::spl_token::state::Account::LEN;
-        system_program::create_account(
-            CpiContext::new_with_signer(
-                ctx.accounts.system_program.key(),
-                system_program::CreateAccount { from: ctx.accounts.creator.to_account_info(), to: ctx.accounts.vault.to_account_info() },
-                &[vault_seeds],
-            ),
-            Rent::get()?.minimum_balance(space),
-            space as u64,
-            &token::ID,
+        create_vault(
+            &ctx.accounts.creator.to_account_info(),
+            &ctx.accounts.vault.to_account_info(),
+            ctx.bumps.vault,
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.pot.to_account_info(),
+            &ctx.accounts.token_program,
+            &ctx.accounts.system_program,
         )?;
-        token::initialize_account3(CpiContext::new(
-            ctx.accounts.token_program.key(),
-            token::InitializeAccount3 { account: ctx.accounts.vault.to_account_info(), mint: ctx.accounts.mint.to_account_info(), authority: ctx.accounts.pot.to_account_info() },
-        ))?;
         emit!(PotOpened { pot: pot_key, game, mint, stake, seats });
         Ok(())
     }
@@ -572,7 +576,8 @@ mod chain {
         let mut paid_to = Vec::with_capacity(winners.len());
         for (i, (seat, amount)) in winners.iter().zip(p.winners.iter()).enumerate() {
             let who = pot.players[*seat as usize];
-            pay_to(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &rest[fee_slots + i], who, *amount)?;
+            let gift = if i + 1 == winners.len() { gift(pot, &ctx.accounts.vault)? } else { 0 };
+            pay_to(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &rest[fee_slots + i], who, amount.checked_add(gift).ok_or(ArcadeError::Overflow)?)?;
             paid_to.push(who);
         }
         close_vault(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &ctx.accounts.creator.to_account_info())?;
@@ -587,10 +592,18 @@ mod chain {
         let due = now >= pot.refund_after || (pot.status == PotStatus::Open as u8 && now >= pot.join_until && (pot.players.len() as u8) < MIN_SEATS);
         require!(due, ArcadeError::RefundNotDue);
         let rest = ctx.remaining_accounts;
-        require!(rest.len() == pot.players.len(), ArcadeError::WrongRecipients);
         let pot_info = ctx.accounts.pot.to_account_info();
+        let gift = gift(pot, &ctx.accounts.vault)?;
+        if pot.players.is_empty() && gift > 0 {
+            // Nobody to refund; the gift goes to the creator, whose rent would otherwise stay locked behind it.
+            require!(rest.len() == 1, ArcadeError::WrongRecipients);
+            pay_to(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &rest[0], pot.creator, gift)?;
+        } else {
+            require!(rest.len() == pot.players.len(), ArcadeError::WrongRecipients);
+        }
         for (i, who) in pot.players.iter().enumerate() {
-            pay_to(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &rest[i], *who, pot.stake)?;
+            let extra = if i + 1 == pot.players.len() { gift } else { 0 };
+            pay_to(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &rest[i], *who, pot.stake.checked_add(extra).ok_or(ArcadeError::Overflow)?)?;
         }
         close_vault(pot, &pot_info, &ctx.accounts.vault, &ctx.accounts.token_program, &ctx.accounts.creator.to_account_info())?;
         emit!(PotRefunded { pot: pot.key(), players: pot.players.len() as u8, stake: pot.stake });
@@ -598,6 +611,41 @@ mod chain {
     }
 
     // -- money movement --
+
+    /// Creates the vault `["vault", owner]`: a token account of `mint` that only the program can move, as `owner` (a PDA).
+    /// By hand, because Anchor's `init` for token accounts would pull in Token-2022.
+    pub fn create_vault<'info>(
+        payer: &AccountInfo<'info>,
+        vault: &AccountInfo<'info>,
+        bump: u8,
+        mint: &AccountInfo<'info>,
+        owner: &AccountInfo<'info>,
+        token_program: &Program<'info, Token>,
+        system_program: &Program<'info, System>,
+    ) -> Result<()> {
+        let seeds: &[&[u8]] = &[VAULT_SEED, owner.key.as_ref(), &[bump]];
+        let space = anchor_spl::token::spl_token::state::Account::LEN;
+        system_program::create_account(
+            CpiContext::new_with_signer(system_program.key(), system_program::CreateAccount { from: payer.clone(), to: vault.clone() }, &[seeds]),
+            Rent::get()?.minimum_balance(space),
+            space as u64,
+            &token::ID,
+        )?;
+        token::initialize_account3(CpiContext::new(
+            token_program.key(),
+            token::InitializeAccount3 { account: vault.clone(), mint: mint.clone(), authority: owner.clone() },
+        ))
+    }
+
+    /// What the vault holds beyond the stakes. Anyone can send tokens to it, and a vault closes only when it is empty, so
+    /// the gift leaves with the last payment; otherwise one token from a stranger would trap every stake.
+    fn gift<'info>(pot: &Pot, vault: &Option<Account<'info, TokenAccount>>) -> Result<u64> {
+        if pot.is_sol() {
+            return Ok(0);
+        }
+        let Some(vault) = vault else { return err!(ArcadeError::WrongRecipients) };
+        vault.amount.checked_sub(pot.total()?).ok_or(error!(ArcadeError::Overflow))
+    }
 
     /// SPL pots: the player's own token account of the pot's mint, the vault and the token program, all required.
     fn token_accounts<'a, 'info>(
