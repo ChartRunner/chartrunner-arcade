@@ -75,7 +75,7 @@ Ephemeral Rollup is not built.
 | Final board back on Solana after the day | `close_board`: commit + undelegate | **Ephemeral Rollup** commit | runs; boards of 15, 16, 17, 19 and 21 Dec are closed and back on Solana |
 | In-game BOARD reads the chain, not the database | `GET /api/arcade/board?app=…` reads the ER while the day runs, Solana after close | ER RPC `devnet.magicblock.app` | runs; without a board it says `no_board` and shows no numbers |
 | Live price in Draft Night, Chart Rider, Vault Heist | read in the browser from the oracle's price account on the devnet ER: Draft Night trades on it, Rider gives ×1.5 on a landing that matches the live direction, Heist +10 % for a crack in a rising market | **Pricing Oracle** (Pyth Lazer, program `PriCems5…jppd`) | runs |
-| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | built, not working yet: requested every day, but no seed has been filled (16–22 Dec). In simulation our own `day_seed_callback` runs out of compute units, so the program needs a fix. Until then the app uses its date formula and shows which seed it used |
+| Seed of the day | `request_day_seed` → `day_seed_callback`, PDA `["day_seed", YYYYMMDD]` | **VRF** | runs since the upgrade of 22 Dec: the seed for 23 Dec was filled on chain one second after the request. The requests for 16–22 Dec were never filled, because the first build's callback ran out of compute units; on those days the app used its date formula |
 
 Not built and not claimed: rounds refereed on the ER, Private ER, cranks, session keys, stakes of any kind. The duel
 round instructions (`create_round` … `record`) are in the deployed program but the app does not call them yet.
@@ -104,9 +104,10 @@ flowchart LR
 
 | Account | Address |
 |---|---|
-| Program `chartrunner_arcade` (SBPF v3, 419,024 bytes, deployed 16 Dec 2026) | [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet) |
+| Program `chartrunner_arcade` (SBPF v3, 450,120 bytes, deployed 16 Dec 2026, upgraded 22 Dec 2026) | [`hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP`](https://explorer.solana.com/address/hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP?cluster=devnet) |
 | Config (admin = scorer) | [`7TYHcziXucfEt1X2gfRzDHWBomsG6TGNXBdhZ1UnWLcP`](https://explorer.solana.com/address/7TYHcziXucfEt1X2gfRzDHWBomsG6TGNXBdhZ1UnWLcP?cluster=devnet) |
 | Test board (app 15, 20261216), delegated: owner on Solana is MagicBlock's delegation program, data on the ER | [`H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD`](https://explorer.solana.com/address/H3EugSFojB2SjbFF6JMFnPtnGVktQ4ofdqFHgq1keLcD?cluster=devnet) |
+| Day seed 20261223 (VRF, filled 22 Dec 23:50:46 UTC) | [`3vg5Ef2mnA3VC4EsymxhD9WqCMmWp72bcL2FdaEFA4fi`](https://explorer.solana.com/address/3vg5Ef2mnA3VC4EsymxhD9WqCMmWp72bcL2FdaEFA4fi?cluster=devnet), callback [`5sXueBmkmh1AEE3jB1j2v8aipAVrDdpM4AKEAZqHmZCYGfsU83zEAM7h4paRpHP3Q2oeLT2etK9wVtEdyJchqa24`](https://explorer.solana.com/tx/5sXueBmkmh1AEE3jB1j2v8aipAVrDdpM4AKEAZqHmZCYGfsU83zEAM7h4paRpHP3Q2oeLT2etK9wVtEdyJchqa24?cluster=devnet) |
 | Day seed request 20261216 (VRF, not fulfilled) | [`8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs`](https://explorer.solana.com/address/8ZgrtiavGKqWP5wQJbPr17JFMptzZngsmegfgmBUunrs?cluster=devnet) |
 
 Read on 16 December 2026 at 07:12 UTC from `api.devnet.solana.com` and `devnet.magicblock.app`. A game's board for a day
@@ -166,7 +167,7 @@ Test vectors for the app's encoder: `test-vectors/board.json`, written by
 
 VRF callbacks: `cd tools/cu-probe && cargo +1.97.1 run --release --bin vrf -- ../../target/deploy/chartrunner_arcade.so`
 (LiteSVM, within the oracle's 300,000 CU: `day_seed_callback` 4,016 CU, `seed_callback` 2,833 CU, a foreign signer is refused.
-The build deployed on 16 December 2026 fails this check: both callbacks run out of compute).
+The first build, live from 16 to 22 December 2026, failed this check: both callbacks ran out of compute).
 
 ## Instructions
 
