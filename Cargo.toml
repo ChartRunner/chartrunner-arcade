@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/battle-core", "programs/chartrunner_arcade"]
+members = ["crates/battle-core", "programs/chartrunner_arcade", "programs/chartrunner_rounds"]
 resolver = "2"
 
 [profile.release]

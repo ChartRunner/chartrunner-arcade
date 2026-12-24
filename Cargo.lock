@@ -556,6 +556,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "chartrunner_rounds"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "battle-core",
+ "ephemeral-rollups-sdk",
+ "serde_json",
+ "solana-sha256-hasher 3.1.0",
+]
+
+[[package]]
 name = "console_error_panic_hook"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
