@@ -169,10 +169,12 @@ VRF callbacks: `cd tools/cu-probe && cargo +1.97.1 run --release --bin vrf -- ..
 (LiteSVM, within the oracle's 300,000 CU: `day_seed_callback` 4,016 CU, `seed_callback` 2,833 CU, a foreign signer is refused.
 The first build, live from 16 to 22 December 2026, failed this check: both callbacks ran out of compute).
 
-## Next, not deployed: SIM rounds
+## Next: SIM rounds
 
-`crates/battle-core` holds the rules of a trading round with play money in whole numbers, checked digit for digit against the
-app's own version. It is a library only; no program uses it yet. See [its README](crates/battle-core/README.md).
+A trading round for 2 to 32 seats with play money that runs by itself on an Ephemeral Rollup. It is a **separate program**,
+[`chartrunner_rounds`](programs/chartrunner_rounds/README.md), with an id of its own; the arcade program above is not touched by
+it. No value goes in or out. The rules live in [`crates/battle-core`](crates/battle-core/README.md) and are checked digit for
+digit against the app's own version. Devnet only.
 
 ## Instructions
 

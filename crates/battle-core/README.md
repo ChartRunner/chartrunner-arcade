@@ -1,8 +1,8 @@
 # battle-core
 
 The rules of a SIM trading round in whole numbers: orders, fees, margin, liquidation, three modes, largest fall. Play money only.
-A plain Rust library without dependencies, without `std` and without allocation, meant for a program on an
-Ephemeral Rollup. No program uses it yet, and nothing here is deployed.
+A plain Rust library without dependencies, without `std` and without allocation, used by
+[`chartrunner_rounds`](../../programs/chartrunner_rounds/README.md) on an Ephemeral Rollup.
 
 The ChartRunner app plays the same rules in TypeScript. Both must reach the same result to the last digit, which is why nothing
 here is a floating-point number.
@@ -27,7 +27,7 @@ beyond 10^28 USDC. No input panics.
 - Call `tick` before an order with the same mark, or a position past its limit can still be closed at a loss above its margin.
 - `finish` closes everything but keeps the status: that the round is over is for the program to store.
 - The types have no fixed layout in memory. Write fields one by one, and read only accounts the program owns.
-- What it costs on chain has not been measured yet.
+- What it costs on chain is in the README of `chartrunner_rounds`.
 
 ## Tests
 `cargo test -p battle-core`
