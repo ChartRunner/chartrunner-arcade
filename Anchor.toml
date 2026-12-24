@@ -7,6 +7,7 @@ skip-lint = false
 
 [programs.devnet]
 chartrunner_arcade = "hfWG7Ci2XjF9ywAZKdv2HqnwYsMV3xDxxoeeTUqZCVP"
+chartrunner_rounds = "EJs3U3VfnUs1nYHGNeEVCx12jCCbryiF1wr9Rnag89qk"
 
 [provider]
 cluster = "devnet"
