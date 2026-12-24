@@ -15,6 +15,14 @@ export function unb58(s) {
   for (const c of s) n = n * 58n + BigInt(ABC.indexOf(c));
   return Buffer.from(n.toString(16).padStart(64, "0"), "hex");
 }
+/** Any length, unlike `unb58`, which is for keys. */
+function bytes58(s) {
+  const zeros = /^1*/.exec(s)[0].length;
+  let n = 0n;
+  for (const c of s) n = n * 58n + BigInt(ABC.indexOf(c));
+  const hex = n ? n.toString(16) : "";
+  return Buffer.concat([Buffer.alloc(zeros), Buffer.from(hex.length % 2 ? `0${hex}` : hex, "hex")]);
+}
 export const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash("sha256")).digest();
 
 // The seed never leaves this file: `keyFrom` keeps it in a KeyObject.
@@ -24,7 +32,14 @@ function keyFrom(seed) {
   return { secret, address: b58(pub) };
 }
 export const newKey = () => keyFrom(randomBytes(32));
-export const readKey = (file) => keyFrom(Buffer.from(JSON.parse(readFileSync(file, "utf8")).slice(0, 32)));
+export function readKey(file) {
+  try {
+    return keyFrom(Buffer.from(JSON.parse(readFileSync(file, "utf8")).slice(0, 32)));
+  } catch {
+    // Node's own message would quote the file.
+    throw new Error("HOST has to name a Solana key file");
+  }
+}
 
 const P = 2n ** 255n - 19n;
 const mod = (x) => ((x % P) + P) % P;
@@ -85,6 +100,22 @@ function transaction(payer, ixs, signers, blockhash) {
   return Buffer.concat([short(signed.length), ...signed, message]).toString("base64");
 }
 
+/** The accounts a transaction names (legacy, v0 or v1), and what its instructions called: [{ program, accounts, data }]. */
+export function innerCalls(tx) {
+  const raw = Buffer.from(tx.transaction[0], "base64");
+  const size = (o) => (raw[o] < 128 ? [raw[o], o + 1] : [(raw[o] & 127) | (raw[o + 1] << 7), o + 2]);
+  let [n, o] = [0, 0];
+  if (raw[0] === 129) [n, o] = [raw[41], 42];
+  else {
+    const [signatures, at] = size(0);
+    const message = at + 64 * signatures;
+    [n, o] = size(message + (raw[message] & 128 ? 4 : 3));
+  }
+  const keys = Array.from({ length: n }, (_, i) => b58(raw.subarray(o + 32 * i, o + 32 * i + 32)));
+  keys.push(...(tx.meta.loadedAddresses?.writable ?? []), ...(tx.meta.loadedAddresses?.readonly ?? []));
+  return (tx.meta.innerInstructions ?? []).flatMap((x) => x.instructions).map((i) => ({ program: keys[i.programIdIndex], accounts: i.accounts.map((a) => keys[a]), data: bytes58(i.data) }));
+}
+
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export class Chain {
   constructor(url) {
@@ -114,6 +145,6 @@ export class Chain {
     throw new Error(`${signature}: no answer`);
   }
   async transaction(signature) {
-    return this.rpc("getTransaction", signature, { encoding: "base64", commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    return this.rpc("getTransaction", signature, { encoding: "base64", commitment: "confirmed", maxSupportedTransactionVersion: 1 });
   }
 }

@@ -2,11 +2,12 @@
 // again from the rollup's transactions, and the log goes to a file that `more_rounds` can play again.
 //
 //   HOST=<keypair.json> node play.mjs [--players 8] [--seconds 120] [--mode 0|1|2] [--orders 2] [--no-clock] [--out round.jsonl]
+//   HOST=<keypair.json> node play.mjs --close <id>      gives the rent back, a day after the round or at once if it was void
 //   Devnet by default. A local chain: BASE=http://127.0.0.1:8899 ROLLUP=http://127.0.0.1:7799
 //
 // Test money only: it refuses to run on mainnet. The players are throwaway keys that live in this process.
 import { writeFileSync } from "node:fs";
-import { Chain, b58, ix, le, newKey, pda, readKey, sha, sleep, u8, unb58 } from "./chain.mjs";
+import { Chain, b58, innerCalls, ix, le, newKey, pda, readKey, sha, sleep, u8, unb58 } from "./chain.mjs";
 
 const arg = (name, or) => Number(process.argv[process.argv.indexOf(`--${name}`) + 1 || 1e9] ?? or);
 const [players, seconds, mode, orders] = [arg("players", 8), arg("seconds", 120), arg("mode", 0), arg("orders", 2)];
@@ -19,11 +20,12 @@ if ((await base.rpc("getGenesisHash")) === "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc1
 const PROGRAM = "EJs3U3VfnUs1nYHGNeEVCx12jCCbryiF1wr9Rnag89qk";
 const [SYSTEM, DLP, MAGIC, CONTEXT, VAULT, HYDRA] = ["11111111111111111111111111111111", "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh", "Magic11111111111111111111111111111111111111", "MagicContext1111111111111111111111111111111", "MagicVau1t999999999999999999999999999999999", "eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf"];
 const FEEDS = ["71wtTRDY8Gxgw56bXFt2oc6qeAbTxzStdNiC425Z51sr", "5vaYr1hpv8yrSpu8w3K95x22byYxUJCCNCSYJtqVWPvG", "ENYwebBThHzmzwPLAQvCucUTsjyfBSZdD9ViXksS4jPu", "CxEkVoCUwSAprvAhdWRPH63JeioQVNDtyZYEMRXuLu6x", "Gi5NTTpv9bzBQTgjKyqczJPtSbH1ojebLFgRrP3JKZYZ", "BYcDWZKZcGo8y3252xkK9ZrLoRoeMFaixWD6SoeW12fs", "7PSQntC3hQvRPxQLgQTMtMM8U6JDFttmzBow3fT57tQT", "4vNPKfsD743Qixa993s4woso36m69H3uuqcnj6GMdH7x"];
-const ERRORS = "BadPlan Started Full AlreadySeated NotInvited TooEarly TooFew NotLive NotOver NoSuchSeat NotYourSeat WrongFeed BadClock NotPlaying BadOrder NoPrice Leverage NothingToReduce TooSmall Balance TooManyOrders".split(" ");
+const ERRORS = "BadPlan OtherPlan Started Full AlreadySeated NotInvited TooEarly TooFew NotLive NotOver NoSuchSeat NotYourSeat WrongFeed BadClock NotPlaying BadOrder NoPrice Leverage NothingToReduce TooSmall Balance TooManyOrders".split(" ");
 /** Decimals of price and size together, less the six of money. */
 const UNIT = [10, 10, 8, 8, 6, 8, 8, 6];
 const call = (name, accounts, ...data) => ix(PROGRAM, accounts, sha(`global:${name}`).subarray(0, 8), ...data);
-const feeds = FEEDS.map((f) => [f]);
+const EVENTS = pda(PROGRAM, "__event_authority");
+const feeds = [[EVENTS], [PROGRAM], ...FEEDS.map((f) => [f])];
 
 const [SEATS, SEAT] = [234, 311];
 const STATUS = ["open", "live", "ended", "void"];
@@ -48,17 +50,25 @@ const say = (...x) => console.log(((Date.now() - t0) / 1000).toFixed(1).padStart
 const host = readKey(process.env.HOST);
 const before = (await base.account(host.address))?.lamports ?? 0;
 say(`host ${host.address}, ${before / 1e9} test SOL`);
+if (process.argv.includes("--close")) {
+  const round = pda(PROGRAM, "round", unb58(host.address), le(arg("close"), 8));
+  say("close", await base.send(host, [call("close_round", [[host.address, "ws"], [round, "w"]])]));
+  process.exit(0);
+}
 const { identity } = await er.rpc("getIdentity");
 const now = Math.floor(Date.now() / 1000);
-const id = le(Date.now(), 8);
+const number = Date.now();
+const id = le(number, 8);
 const [start, end] = [now + 20 + players, now + 20 + players + seconds];
 const round = pda(PROGRAM, "round", unb58(host.address), id);
 const clock = pda(HYDRA, "crank", unb58(round), Buffer.alloc(32));
 const line = [0, 100, 100][mode];
 
-say("open", await base.send(host, [call("open_round", [[host.address, "ws"], [round, "w"], [SYSTEM]], id, u8(mode), le(line, 2), u8(50, players, 0), le(start, 8), le(end, 8), unb58(identity))]));
+const plan = Buffer.concat([u8(mode), le(line, 2), u8(50, players, 0), le(start, 8), le(end, 8), unb58(identity)]);
+say(`round ${round}, id ${number}`);
+say("open", await base.send(host, [call("open_round", [[host.address, "ws"], [round, "w"], [SYSTEM]], id, plan)]));
 const team = Array.from({ length: players }, () => ({ wallet: newKey(), play: newKey() }));
-for (const [i, p] of team.entries()) await base.send(host, [call("join_round", [[p.wallet.address, "s"], [round, "w"], [PROGRAM]], unb58(p.play.address), u8(i % 2))], [p.wallet]);
+for (const [i, p] of team.entries()) await base.send(host, [call("join_round", [[p.wallet.address, "s"], [round, "w"], [PROGRAM]], unb58(p.play.address), u8(i % 2), plan)], [p.wallet]);
 const of = (seed, program) => pda(program, seed, unb58(round));
 say("delegate", await base.send(host, [call("delegate_round", [[host.address, "ws"], [of("buffer", PROGRAM), "w"], [of("delegation", DLP), "w"], [of("delegation-metadata", DLP), "w"], [round, "w"], [PROGRAM], [DLP], [SYSTEM]], unb58(host.address), id)], [], { limit: 300_000 }));
 const size = (await base.account(round)).data.length;
@@ -74,9 +84,13 @@ const waits = [];
 const refused = new Map();
 let [filled, took] = [0, []];
 const watch = (async () => {
-  while (true) {
+  // Half a minute more than the round: then its clock has died.
+  while (Date.now() / 1000 < end + 30) {
     const a = await er.account(round, "processed").catch(() => null);
-    if (a?.owner !== PROGRAM) return;
+    if (a?.owner !== PROGRAM) {
+      await sleep(500);
+      continue;
+    }
     const r = read(a.data);
     if (last?.r.beats && r.beats !== last.r.beats) waits.push(Date.now() - last.at);
     if (!last || r.beats !== last.r.beats) last = { r, at: Date.now() };
@@ -108,7 +122,7 @@ const trade = async (seat) => {
 };
 /** Without the clock anyone may beat, here the first player. */
 const beat = async () => {
-  while (!clocked && last?.r.status !== "ended") {
+  while (!clocked && last?.r.status !== "ended" && Date.now() / 1000 < end + 30) {
     if (Date.now() / 1000 > start) await tick().catch(() => {});
     await sleep(1000);
   }
@@ -117,7 +131,7 @@ await Promise.all([watch, beat(), ...team.map((_, i) => trade(i))]);
 const q = (a, p) => [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))];
 say(`${last.r.status}: ${last.r.beats} beats, longest wait between complete ones ${last.r.maxGap} s; seen here: median ${q(waits, 0.5)} ms, longest ${q(waits, 1)} ms`);
 say(`${filled} orders filled, median ${q(took, 0.5)} ms, slowest ${q(took, 1)} ms; refused: ${JSON.stringify(Object.fromEntries(refused))}`);
-if (last.r.status === "live") throw new Error("the round did not end by itself");
+if (last.r.status === "live") throw new Error("the round did not end by itself: anybody may send a tick, then release_round");
 
 const entries = [];
 const seen = new Set();
@@ -126,9 +140,11 @@ for (let before; ; ) {
   const page = await er.rpc("getSignaturesForAddress", round, { limit: 1000, ...(before && { before }) });
   for (let i = 0; i < page.length; i += 20) {
     const txs = await Promise.all(page.slice(i, i + 20).filter((s) => !s.err && !seen.has(s.signature)).map((s) => (seen.add(s.signature), er.transaction(s.signature))));
-    for (const l of txs.flatMap((t) => t?.meta?.logMessages ?? [])) {
-      const d = l.startsWith("Program data: ") && Buffer.from(l.slice(14), "base64");
-      const tag = d && tags[d.subarray(0, 8).toString("hex")];
+    // Only the program itself can sign for EVENTS, so nobody else can slip an entry in.
+    for (const c of txs.flatMap(innerCalls)) {
+      if (c.program !== PROGRAM || c.accounts[0] !== EVENTS) continue;
+      const d = c.data.subarray(8);
+      const tag = tags[d.subarray(0, 8).toString("hex")];
       if (!tag || b58(d.subarray(8, 40)) !== round) continue;
       if (tag === "Beat") entries.push({ n: d.readUInt32LE(40), order: 0, at: Number(d.readBigInt64LE(44)), marks: Array.from({ length: 8 }, (_, k) => d.readBigUInt64LE(52 + 8 * k)) });
       else entries.push({ n: d.readUInt32LE(40), order: 1, seat: d[44], market: d[45], short: d[46] === 1, qty: d.readBigUInt64LE(47), leverage: d[55], reduceOnly: d[56] === 1 });
@@ -139,8 +155,9 @@ for (let before; ; ) {
 }
 entries.sort((a, b) => a.n - b.n || a.order - b.order);
 
-const free = await er.account(clock).then((a) => (a?.data.length ? [[clock, "w"], [VAULT, "w"], [HYDRA]] : [[PROGRAM], [PROGRAM], [PROGRAM]]));
-say("release", await er.send(host, [call("release_round", [[host.address, "ws"], [round, "w"], ...free, [MAGIC], [CONTEXT, "w"]])], [], { limit: 300_000 }));
+// An account that isn't there can't be writable on the rollup.
+const ticking = (await er.account(clock))?.data.length > 0;
+say("release", await er.send(host, [call("release_round", [[host.address, "ws"], [round, "w"], [clock, ticking ? "w" : ""], [VAULT, "w"], [HYDRA], [MAGIC], [CONTEXT, "w"]])], [], { limit: 300_000 }));
 let back;
 for (const until = Date.now() + 90_000; (back = await base.account(round)).owner !== PROGRAM; await sleep(500)) if (Date.now() > until) throw new Error("the round did not come back to Solana");
 const r = read(back.data);
@@ -152,7 +169,7 @@ for (const e of entries) log = e.order ? sha(log, u8(1, e.seat, e.market, e.shor
 const same = log.toString("hex") === r.log;
 say(`fingerprint from ${entries.length} entries of the rollup: ${same ? "the same" : "DIFFERENT"}`);
 for (const [i, s] of [...r.seats.entries()].sort((a, b) => a[1].place - b[1].place).slice(0, 5)) say(`  place ${s.place}: seat ${i}, ${Number(s.balance) / 1e6} play USDC, ${s.orders} orders, ${s.status}`);
-say(`spent so far: ${(before - (await base.account(host.address)).lamports) / 1e9} test SOL (the round's rent comes back with close_round)`);
+say(`spent so far: ${(before - (await base.account(host.address)).lamports) / 1e9} test SOL (the round's rent comes back with --close ${number})`);
 if (out)
   writeFileSync(out, `${JSON.stringify({ mode: MODES[r.mode], lineBps: r.lineBps, maxLeverage: r.maxLeverage, seats: r.count, start: r.startsAt, length: r.endsAt - r.startsAt, log: entries.map((e) => (e.order ? [e.seat, e.market, e.short, `${e.qty}`, e.leverage, e.reduceOnly, "ok"] : [e.at - r.startsAt, ...e.marks.map((m) => (m ? `${m}` : null))])), endedAt: r.endedAt, beats: r.beats, maxGap: r.maxGap, results: r.seats.map((s) => [s.place, `${s.balance}`, s.fallBps, s.trades, s.status, s.orders]) })}\n`);
 if (!same) process.exit(1);

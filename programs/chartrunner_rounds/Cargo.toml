@@ -22,7 +22,7 @@ custom-panic = []
 [dependencies]
 battle-core = { path = "../../crates/battle-core" }
 # The same versions as chartrunner_arcade.
-anchor-lang = { version = "=1.0.2" }
+anchor-lang = { version = "=1.0.2", features = ["event-cpi"] }
 ephemeral-rollups-sdk = { git = "https://github.com/magicblock-labs/ephemeral-rollups-sdk.git", rev = "6e13c390184640494c5430d8473df3d94cc765ee", features = ["anchor", "crank"] }
 solana-sha256-hasher = "3.1.0"
 

@@ -8,6 +8,7 @@
 //! rollup:  start_clock, tick (a beat a second, anybody may send it), order (play key, no wallet popup)
 //!          ... the first tick after the end settles ... release_round (commit and undelegate)
 //! Solana:  the result stands; close_round gives the rent back a day later
+//! rollup gone: rescue_round, and an hour later the rent is back with the host, without a result
 //! ```
 //!
 //! What a beat and an order do is in table.rs, the rules of a trade in crates/battle-core.
@@ -18,7 +19,7 @@ use anchor_lang::solana_program::program::invoke_signed;
 use anchor_lang::system_program::{transfer, Transfer};
 use battle_core::{Marks, Order, Side};
 use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
-use ephemeral_rollups_sdk::consts::EPHEMERAL_VAULT_ID;
+use ephemeral_rollups_sdk::consts::{DELEGATION_PROGRAM_ID, EPHEMERAL_VAULT_ID};
 use ephemeral_rollups_sdk::cpi::DelegateConfig;
 use ephemeral_rollups_sdk::crank::hydra::{ephemeral as hydra, find_ephemeral_crank_pda};
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
@@ -37,6 +38,8 @@ pub const MAX_SECONDS: i64 = 3_600;
 pub const MAX_WAIT_SECONDS: i64 = 86_400;
 /// How long a result stays on Solana before the host may take the rent back.
 pub const KEEP_SECONDS: i64 = 86_400;
+/// So long after its end a round still on the rollup may be fetched without the rollup. The delegation program waits another hour.
+pub const RESCUE_SECONDS: i64 = 3_600;
 
 /// MagicBlock's pricing oracle (Pyth Lazer). Its accounts hold prices only on the rollup.
 pub const ORACLE: Pubkey = pubkey!("PriCems5tHihc6UDXDjzjeawomAwBduWMGAi8ZUjppd");
@@ -47,10 +50,13 @@ pub const MAX_AGE_SECONDS: i64 = 2;
 
 /// The scheduler of the rollup, which sends our ticks.
 pub const HYDRA: Pubkey = pubkey!("eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf");
+/// Who signs our events (Anchor's `event_cpi`).
+const EVENT_AUTHORITY: Pubkey = EVENT_AUTHORITY_AND_BUMP.0;
 const CLOCK_SEED: [u8; 32] = [0; 32];
 /// 0.4 s on a rollup with 10 ms slots, 2 s on one with 50 ms. A tick too early does nothing.
 const CLOCK_SLOTS: u64 = 40;
-const CLOCK_COMPUTE: u32 = 600_000;
+/// The most there is. A beat that wins the round for one seat and closes 32 x 8 positions takes about half of it.
+const CLOCK_COMPUTE: u32 = 1_400_000;
 /// What the round pays for its clock on the rollup, with room to spare. The rest comes back with the rent.
 const CLOCK_LAMPORTS: u64 = 100_000;
 
@@ -67,6 +73,7 @@ pub mod chartrunner_rounds {
         r.bump = ctx.bumps.round;
         r.host = ctx.accounts.host.key();
         r.id = id;
+        require!(plan.validator != Pubkey::default(), RoundError::BadPlan);
         r.validator = plan.validator;
         r.invite_only = plan.invite_only;
         r.mode = plan.mode;
@@ -94,8 +101,10 @@ pub mod chartrunner_rounds {
     }
 
     /// Solana, before the start: the player's wallet takes a seat and names the key that may trade for it in this round.
-    pub fn join_round(ctx: Context<JoinRound>, key: Pubkey, kind: u8) -> Result<()> {
+    /// `plan` is what the player agreed to: a host can close an empty round and open it again under the same id.
+    pub fn join_round(ctx: Context<JoinRound>, key: Pubkey, kind: u8, plan: Plan) -> Result<()> {
         let r = &mut ctx.accounts.round;
+        require!(plan == r.plan(), RoundError::OtherPlan);
         require!(r.status == Status::Open && Clock::get()?.unix_timestamp < r.starts_at, RoundError::Started);
         require!(r.seats < r.max_seats, RoundError::Full);
         require!(kind <= 1 && key != Pubkey::default(), RoundError::BadPlan);
@@ -149,7 +158,7 @@ pub mod chartrunner_rounds {
         require!(r.status == Status::Live, RoundError::NotLive);
         let clock = Clock::get()?;
         let left = r.ends_at.saturating_sub(clock.unix_timestamp).max(0) as u64 + 60;
-        let mut accounts = vec![AccountMeta::new(r.key(), false)];
+        let mut accounts = vec![AccountMeta::new(r.key(), false), AccountMeta::new_readonly(EVENT_AUTHORITY, false), AccountMeta::new_readonly(ID, false)];
         accounts.extend(FEEDS.iter().map(|f| AccountMeta::new_readonly(f.0, false)));
         let tick = Instruction { program_id: ID, accounts, data: instruction::Tick::DISCRIMINATOR.to_vec() };
         // At 10 ms a slot. On a slower rollup the clock would outlive the round, and `release_round` stops it.
@@ -188,18 +197,19 @@ pub mod chartrunner_rounds {
         if now < r.ends_at {
             let marks = read_marks(ctx.remaining_accounts, now)?;
             beat(r, seats, now, &marks);
-            emit!(Beat { round: info.key(), n: r.beats, at: now, marks: marks.map(|m| m.unwrap_or(0)) });
+            emit_cpi!(Beat { round: info.key(), n: r.beats, at: now, marks: marks.map(|m| m.unwrap_or(0)) });
             if !decided(r, seats) {
                 return Ok(());
             }
         }
         settle(r, seats)?;
-        emit!(Ended { round: info.key(), at: r.ended_at, void: r.status == Status::Void, log: r.log });
+        emit_cpi!(Ended { round: info.key(), at: r.ended_at, void: r.status == Status::Void, log: r.log });
         Ok(())
     }
 
     /// Rollup: a market order of one seat, signed by its play key or its wallet. It brings its own beat, so nobody trades at a
-    /// price they already know to be old. A refused order leaves everything as it was. Remaining accounts as in `tick`.
+    /// price they already know to be old. A refused order leaves everything as it was, its beat too. If that beat decides the round,
+    /// the round ends there and the order is not carried out: no `Ordered`. Remaining accounts as in `tick`.
     pub fn order<'info>(ctx: Context<'info, PlaceOrder<'info>>, seat: u8, market: u8, short: bool, qty: u64, leverage: u8, reduce_only: bool) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let r = &mut ctx.accounts.round;
@@ -216,13 +226,16 @@ pub mod chartrunner_rounds {
         require!(now >= r.last_at, RoundError::NotLive);
         let marks = read_marks(ctx.remaining_accounts, now)?;
         beat(r, seats, now, &marks);
-        // The next tick finds the same end and keeps it.
-        require!(!decided(r, seats), RoundError::NotLive);
+        emit_cpi!(Beat { round: info.key(), n: r.beats, at: now, marks: marks.map(|m| m.unwrap_or(0)) });
+        if decided(r, seats) {
+            settle(r, seats)?;
+            emit_cpi!(Ended { round: info.key(), at: r.ended_at, void: false, log: r.log });
+            return Ok(());
+        }
         let side = if short { Side::Short } else { Side::Long };
         let o = Order { market: market as usize, side, qty, leverage, reduce_only };
         let fills = table::order(r, seats, seat, &o, &marks)?;
-        emit!(Beat { round: info.key(), n: r.beats, at: now, marks: marks.map(|m| m.unwrap_or(0)) });
-        emit!(Ordered { round: info.key(), beat: r.beats, seat, market, short, qty, leverage, reduce_only, price: fills[0].map_or(0, |f| f.price) });
+        emit_cpi!(Ordered { round: info.key(), beat: r.beats, seat, market, short, qty, leverage, reduce_only, price: fills[0].map_or(0, |f| f.price) });
         Ok(())
     }
 
@@ -230,8 +243,9 @@ pub mod chartrunner_rounds {
     pub fn release_round(ctx: Context<ReleaseRound>) -> Result<()> {
         let r = &ctx.accounts.round;
         require!(matches!(r.status, Status::Ended | Status::Void), RoundError::NotOver);
-        if let (Some(clock), Some(vault)) = (&ctx.accounts.clock, &ctx.accounts.vault) {
-            require_keys_eq!(clock.key(), find_clock(&r.key()), RoundError::BadClock);
+        let (clock, vault) = (&ctx.accounts.clock, &ctx.accounts.vault);
+        // Empty when nobody started it or it has run out.
+        if !clock.data_is_empty() {
             let round = r.to_account_info();
             let magic = ctx.accounts.magic_program.to_account_info();
             let seeds: &[&[u8]] = &[ROUND_SEED, r.host.as_ref(), &r.id.to_le_bytes(), &[r.bump]];
@@ -244,6 +258,30 @@ pub mod chartrunner_rounds {
         )
         .commit_and_undelegate(&[ctx.accounts.round.to_account_info()])
         .build_and_invoke()?;
+        Ok(())
+    }
+
+    /// Solana, long after the end, when the rollup hasn't given the round back. First with `back` false, signed by whoever paid for the
+    /// delegation: the delegation program asks the rollup and waits an hour, in which a rollup that is alive writes the result
+    /// back. Then with `back` true, by anybody: the account comes back empty, and its rent goes to the host. Remaining accounts: those of
+    /// the delegation program's RequestUndelegation or UndelegateWithRollbackAfterTimeout, which checks them.
+    pub fn rescue_round<'info>(ctx: Context<'info, RescueRound<'info>>, id: u64, back: bool) -> Result<()> {
+        let pda = ctx.accounts.pda.to_account_info();
+        let ends_at = Round::try_deserialize(&mut &pda.try_borrow_data()?[..])?.ends_at;
+        require!(Clock::get()?.unix_timestamp >= ends_at.saturating_add(RESCUE_SECONDS), RoundError::NotOver);
+        let metas = |a: &AccountInfo| AccountMeta { pubkey: *a.key, is_signer: a.is_signer || a.key == pda.key, is_writable: a.is_writable };
+        let ix = Instruction {
+            program_id: DELEGATION_PROGRAM_ID,
+            accounts: ctx.remaining_accounts.iter().map(metas).collect(),
+            data: (if back { DLP_ROLLBACK } else { DLP_REQUEST }).to_le_bytes().to_vec(),
+        };
+        invoke_signed(&ix, ctx.remaining_accounts, &[&[ROUND_SEED, ctx.accounts.host.key.as_ref(), &id.to_le_bytes(), &[ctx.bumps.pda]]])?;
+        if back {
+            require_keys_eq!(*pda.owner, ID, RoundError::NotOver);
+            let rent = pda.lamports();
+            pda.sub_lamports(rent)?;
+            ctx.accounts.host.add_lamports(rent)?;
+        }
         Ok(())
     }
 
@@ -279,6 +317,10 @@ pub fn price_in(data: &[u8], now: i64) -> Option<u64> {
 pub fn find_clock(round: &Pubkey) -> Pubkey {
     Pubkey::new_from_array(find_ephemeral_crank_pda(&round.to_bytes(), &CLOCK_SEED).0.to_bytes())
 }
+
+/// Instructions of the delegation program: RequestUndelegation, UndelegateWithRollbackAfterTimeout.
+const DLP_REQUEST: u64 = 26;
+const DLP_ROLLBACK: u64 = 27;
 
 /// Hydra's `Create`, written by hand from its documented layout: the SDK doesn't pass on the types of its builder.
 fn clock_data(round: &Pubkey, slot: u64, times: u64, tick: &Instruction) -> Vec<u8> {
@@ -319,7 +361,7 @@ pub enum Status {
     Void,
 }
 
-#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub mode: Mode,
     /// ProfitRace: the gain that wins. LastManStanding: the loss that knocks out. OnTime: 0.
@@ -367,6 +409,10 @@ impl Round {
     pub const SEATS_AT: usize = 8 + Round::INIT_SPACE;
     pub const fn space(max_seats: u8) -> usize {
         Self::SEATS_AT + max_seats as usize * Seat::LEN
+    }
+    pub fn plan(&self) -> Plan {
+        let Round { mode, line_bps, max_leverage, max_seats, invite_only, starts_at, ends_at, validator, .. } = *self;
+        Plan { mode, line_bps, max_leverage, max_seats, invite_only, starts_at, ends_at, validator }
     }
 }
 
@@ -416,12 +462,14 @@ pub struct StartClock<'info> {
     pub hydra: UncheckedAccount<'info>,
 }
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct Tick<'info> {
     #[account(mut)]
     pub round: Account<'info, Round>,
 }
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct PlaceOrder<'info> {
     pub signer: Signer<'info>,
@@ -436,15 +484,29 @@ pub struct ReleaseRound<'info> {
     pub payer: Signer<'info>,
     #[account(mut)]
     pub round: Account<'info, Round>,
-    /// CHECK: compared with the round's clock. Left out when there is none.
-    #[account(mut)]
-    pub clock: Option<UncheckedAccount<'info>>,
+    /// CHECK: by address. Writable only when there is a clock to stop: the rollup lets nobody write to an account that isn't there.
+    #[account(address = find_clock(&round.key()) @ RoundError::BadClock)]
+    pub clock: UncheckedAccount<'info>,
     /// CHECK: by address.
     #[account(mut, address = EPHEMERAL_VAULT_ID)]
-    pub vault: Option<UncheckedAccount<'info>>,
+    pub vault: UncheckedAccount<'info>,
     /// CHECK: by address.
     #[account(address = HYDRA)]
-    pub hydra: Option<UncheckedAccount<'info>>,
+    pub hydra: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(id: u64)]
+pub struct RescueRound<'info> {
+    /// CHECK: gets the rent; the round's address is made from it.
+    #[account(mut)]
+    pub host: UncheckedAccount<'info>,
+    /// CHECK: the round of (host, id) by address, in the hands of the delegation program.
+    #[account(mut, seeds = [ROUND_SEED, host.key().as_ref(), &id.to_le_bytes()], bump, owner = DELEGATION_PROGRAM_ID)]
+    pub pda: UncheckedAccount<'info>,
+    /// CHECK: by address.
+    #[account(address = DELEGATION_PROGRAM_ID)]
+    pub delegation_program: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -455,7 +517,8 @@ pub struct CloseRound<'info> {
     pub round: Account<'info, Round>,
 }
 
-/// One entry of the log. All of them, in order, lead to the round's fingerprint and result.
+/// One entry of the log. All of them, in order, lead to the round's fingerprint and result. They go out as inner instructions, not
+/// as log lines: a log is cut off at 10,000 bytes, and anybody could fill it in front of somebody else's beat.
 #[event]
 pub struct Beat {
     pub round: Pubkey,
@@ -489,6 +552,8 @@ pub struct Ended {
 pub enum RoundError {
     #[msg("These settings don't make a round")]
     BadPlan,
+    #[msg("The round has other rules than the ones agreed to")]
+    OtherPlan,
     #[msg("The round has already started")]
     Started,
     #[msg("All seats are taken")]
@@ -539,6 +604,15 @@ mod tests {
     fn a_full_round_can_be_delegated() {
         // One instruction can create at most 10,240 bytes, and delegating makes a copy of the account.
         assert!(Round::space(MAX_SEATS as u8) <= 10_240, "{}", Round::space(MAX_SEATS as u8));
+    }
+
+    #[test]
+    fn a_real_feed_is_read() {
+        // BTC as it stood on MagicBlock's devnet rollup on 24 December 2026: the price at 73, the time in seconds at 93.
+        let hex = "eaa10e24acef0fe800000000000000000000000000000000000000000000000000000000000000000159642ec3906a38d1267d4aafac36a5e2a47e6d38ed7e5b5843dd287e5e21ab657f65350475040000000000000000000008000000e3322d6b00000000e3322d6b0000000000000000000000000000000000000000c9d0535400000000e4c78ea8a2010000000000";
+        let d: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        assert_eq!(price_in(&d, 1_798_124_259), Some(u64::from_le_bytes(d[73..81].try_into().unwrap())));
+        assert_eq!(price_in(&d, 1_798_124_259 + 3), None);
     }
 
     #[test]

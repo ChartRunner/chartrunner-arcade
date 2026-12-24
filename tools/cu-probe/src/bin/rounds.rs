@@ -60,6 +60,17 @@ struct Plan {
     starts: i64,
     ends: i64,
 }
+impl Plan {
+    fn bytes(&self) -> Vec<u8> {
+        let mut d = vec![self.mode];
+        d.extend(self.line_bps.to_le_bytes());
+        d.extend([self.leverage, self.seats, self.invite as u8]);
+        d.extend(self.starts.to_le_bytes());
+        d.extend(self.ends.to_le_bytes());
+        d.extend([7u8; 32]);
+        d
+    }
+}
 const PLAN: Plan = Plan { mode: 0, line_bps: 0, leverage: 50, seats: 3, invite: false, starts: NOW + 60, ends: NOW + 360 };
 
 impl T {
@@ -121,12 +132,7 @@ impl T {
     fn open(&self, host: &Keypair, id: u64, p: Plan) -> Instruction {
         let mut d = disc("open_round");
         d.extend(id.to_le_bytes());
-        d.push(p.mode);
-        d.extend(p.line_bps.to_le_bytes());
-        d.extend([p.leverage, p.seats, p.invite as u8]);
-        d.extend(p.starts.to_le_bytes());
-        d.extend(p.ends.to_le_bytes());
-        d.extend([7u8; 32]);
+        d.extend(p.bytes());
         let accounts = vec![AccountMeta::new(host.pubkey(), true), AccountMeta::new(self.round(host, id), false), AccountMeta::new_readonly(key("11111111111111111111111111111111"), false)];
         Instruction { program_id: self.program, accounts, data: d }
     }
@@ -134,6 +140,9 @@ impl T {
         let mut d = disc("join_round");
         d.extend(play.to_bytes());
         d.push(kind);
+        // The rules as they stand in the account: mode, line, leverage and seats, then invite_only from in front of them.
+        let a = self.data(&round);
+        d.extend([&a[83..88], &a[82..83], &a[STARTS..STARTS + 16], &a[50..82]].concat());
         let host = host.map_or(AccountMeta::new_readonly(self.program, false), |h| AccountMeta::new_readonly(h.pubkey(), true));
         Instruction { program_id: self.program, accounts: vec![AccountMeta::new_readonly(player.pubkey(), true), AccountMeta::new(round, false), host], data: d }
     }
@@ -157,6 +166,8 @@ impl T {
         Instruction { program_id: self.program, accounts, data: d }
     }
     fn with_feeds(&self, mut accounts: Vec<AccountMeta>, data: Vec<u8>) -> Instruction {
+        let events = Pubkey::find_program_address(&[b"__event_authority"], &self.program).0;
+        accounts.extend([AccountMeta::new_readonly(events, false), AccountMeta::new_readonly(self.program, false)]);
         accounts.extend(FEEDS.iter().map(|f| AccountMeta::new_readonly(key(f), false)));
         Instruction { program_id: self.program, accounts, data }
     }
@@ -181,6 +192,43 @@ impl T {
         d[LAST..LAST + 8].copy_from_slice(&starts);
         d[FULL..FULL + 8].copy_from_slice(&starts);
         self.put(round, d, self.program);
+    }
+    /// With the real delegation program: hand a round over, let nobody come back, fetch it.
+    fn rescue(&mut self, so: &str, host: &Keypair, eve: &Keypair) {
+        let dlp = key("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
+        self.svm.add_program_from_file(dlp, so).unwrap();
+        self.set_time(NOW);
+        let r = self.round(host, 9);
+        self.send(self.open(host, 9, PLAN), &[host]).unwrap();
+        for _ in 0..2 {
+            let k = self.wallet();
+            self.send(self.join(r, &k, &k.pubkey(), 0, None), &[&k]).unwrap();
+        }
+        self.ok("delegate_round", self.delegate(host, host, 9), &[host]);
+        let pda = |seed: &[u8]| Pubkey::find_program_address(&[seed, r.as_ref()], &dlp).0;
+        let (request, record, metadata) = (pda(b"undelegation-request"), pda(b"delegation"), pda(b"delegation-metadata"));
+        let (ro, rw) = (|k| AccountMeta::new_readonly(k, false), |k| AccountMeta::new(k, false));
+        let call = |back: bool, rest: Vec<AccountMeta>| {
+            let mut d = disc("rescue_round");
+            d.extend(9u64.to_le_bytes());
+            d.push(back as u8);
+            Instruction { program_id: key(PROGRAM), accounts: [vec![rw(host.pubkey()), rw(r), ro(dlp)], rest].concat(), data: d }
+        };
+        let ask = |who: &Keypair| call(false, vec![AccountMeta::new(who.pubkey(), true), ro(r), ro(key(PROGRAM)), rw(request), ro(record), rw(metadata), ro(key("11111111111111111111111111111111"))]);
+        let back = call(true, vec![rw(r), ro(key(PROGRAM)), rw(request), rw(record), rw(metadata), rw(host.pubkey()), rw(pda(b"state-diff")), rw(pda(b"commit-state-record")), rw(host.pubkey())]);
+        self.set_time(NOW + 361);
+        self.refused("fetching it right after the end", ask(host), &[host], "NotOver");
+        self.set_time(NOW + 360 + 3_600);
+        self.refused("fetching it by somebody else", ask(eve), &[eve], "failed");
+        self.ok("rescue_round, asking", ask(host), &[host]);
+        self.refused("taking it back at once", back.clone(), &[eve], "failed");
+        let slot = self.svm.get_sysvar::<Clock>().slot;
+        self.svm.warp_to_slot(slot + 9_001);
+        self.set_time(NOW + 360 + 7_200);
+        let (before, rent) = (self.svm.get_balance(&host.pubkey()).unwrap(), self.svm.get_balance(&r).unwrap());
+        self.ok("rescue_round, an hour later", back, &[eve]);
+        self.expect("... the account is gone", self.svm.get_account(&r).map_or(0, |a| a.lamports) == 0);
+        self.expect("... and its rent with the host", self.svm.get_balance(&host.pubkey()).unwrap() > before + rent);
     }
     fn expect(&self, name: &str, yes: bool) {
         if !yes {
@@ -250,6 +298,9 @@ fn main() {
 
     t.refused("delegate with no seats taken", t.delegate(&host, &host, 1), &[&host], "TooFew");
     t.ok("join_round", t.join(r, &ann, &play.pubkey(), 0, None), &[&ann]);
+    let mut ix = t.join(r, &bob, &bob.pubkey(), 0, None);
+    ix.data[8 + 32 + 1 + 3] = 2;
+    t.refused("a seat under other rules", ix, &[&bob], "OtherPlan");
     t.refused("the same wallet again", t.join(r, &ann, &eve.pubkey(), 0, None), &[&ann], "AlreadySeated");
     t.refused("a kind that isn't one", t.join(r, &bob, &bob.pubkey(), 2, None), &[&bob], "BadPlan");
     t.refused("an empty play key", t.join(r, &bob, &Pubkey::new_from_array([0; 32]), 0, None), &[&bob], "BadPlan");
@@ -278,13 +329,13 @@ fn main() {
 
     t.set_time(NOW + 60);
     let mut ix = t.tick(r);
-    ix.accounts.swap(1, 2);
+    ix.accounts.swap(3, 4);
     t.refused("feeds in another order", ix, &[&eve], "WrongFeed");
     let mut ix = t.tick(r);
     ix.accounts.pop();
     t.refused("a feed too few", ix, &[&eve], "WrongFeed");
     let mut ix = t.tick(r);
-    ix.accounts[3].pubkey = eve.pubkey();
+    ix.accounts[5].pubkey = eve.pubkey();
     t.refused("a feed of one's own", ix, &[&eve], "WrongFeed");
     let copy = Keypair::new().pubkey();
     let d = t.data(&r);
@@ -326,6 +377,20 @@ fn main() {
     t.set_time(NOW + 360 + 86_400);
     t.ok("closing it a day later", t.close(r, &host), &[&host]);
 
+    // 44 ticks of an idle round fill the log up to its 10,000 bytes in front of somebody else's beat.
+    t.set_time(NOW);
+    t.ok("an idle round", t.open(&host, 7, PLAN), &[&host]);
+    let (busy, _, _) = t.full_table(&host, 8, 0, 0);
+    t.set_time(NOW + 61);
+    let mut ixs = vec![t.tick(t.round(&host, 7)); 44];
+    ixs.push(t.tick(busy));
+    let tx = Transaction::new_signed_with_payer(&ixs, Some(&eve.pubkey()), &[&eve], t.svm.latest_blockhash());
+    let meta = t.svm.send_transaction(tx).unwrap();
+    t.expect("a flooded log is cut off", meta.logs.iter().any(|l| l.contains("truncated")));
+    let beat = [&Sha256::digest(b"event:Beat")[..8], busy.as_ref()].concat();
+    let events = meta.inner_instructions.iter().flatten().filter(|i| i.instruction.data.get(8..48) == Some(&beat[..])).count();
+    t.expect("... and the beat is still there to be read", events == 1);
+
     println!("\nA table of 32 with 8 positions each:");
     let (r, _, order) = t.full_table(&host, 3, 0, 0);
     println!("ok   the dearest of 256 orders ({order} CU)");
@@ -341,6 +406,23 @@ fn main() {
     t.set_time(NOW + 62);
     t.feeds(0.2, NOW + 62);
     most = most.max(t.ok("a beat, a knock-out line, and maybe the end in one", t.tick(r), &[&eve]));
-    println!("the dearest tick: {most} CU; the round's clock asks for 600,000");
-    t.expect("... which is enough", most < 600_000);
+    // Seat 0 gets over the line of a race while all 256 positions are open.
+    let (r, keys, _) = t.full_table(&host, 6, 1, 5_000);
+    let mut d = t.data(&r);
+    d[SEATS + 79..SEATS + 95].copy_from_slice(&20_000_000_000i128.to_le_bytes());
+    t.put(r, d.clone(), t.program);
+    t.set_time(NOW + 62);
+    t.feeds(1.0, NOW + 62);
+    let orders = u32_at(&d, SEATS + SEAT + 66) as u16;
+    most = most.max(t.ok("an order whose beat wins the race for another", t.order(r, &keys[1], 1, 2, false, QTY[2], 50, false), &[&keys[1]]));
+    let e = t.data(&r);
+    t.expect("... ends the round and is not carried out", e[STATUS] == 2 && e[SEATS + 65] == 1 && u32_at(&e, SEATS + SEAT + 66) as u16 == orders);
+    t.put(r, d, t.program);
+    most = most.max(t.ok("a beat that wins the race and closes all 256", t.tick(r), &[&eve]));
+    println!("the dearest tick: {most} CU; the round's clock asks for 1,400,000");
+    t.expect("... which is enough", most < 1_000_000);
+
+    println!("\nThe rollup is gone:");
+    let Some(dlp) = std::env::args().nth(2) else { return println!("skipped, needs the delegation program's .so") };
+    t.rescue(&dlp, &host, &eve);
 }
