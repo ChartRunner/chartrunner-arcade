@@ -13,7 +13,7 @@ const arg = (name, or) => Number(process.argv[process.argv.indexOf(`--${name}`) 
 const [players, seconds, mode, orders] = [arg("players", 8), arg("seconds", 120), arg("mode", 0), arg("orders", 2)];
 const out = process.argv.includes("--out") ? process.argv[process.argv.indexOf("--out") + 1] : null;
 const clocked = !process.argv.includes("--no-clock");
-const base = new Chain(process.env.BASE ?? "https://api.devnet.solana.com");
+const base = new Chain(process.env.BASE ?? "https://api.devnet.solana.com", 1000);
 const er = new Chain(process.env.ROLLUP ?? "https://devnet.magicblock.app");
 if ((await base.rpc("getGenesisHash")) === "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d") throw new Error("mainnet: no");
 
@@ -59,7 +59,7 @@ const { identity } = await er.rpc("getIdentity");
 const now = Math.floor(Date.now() / 1000);
 const number = Date.now();
 const id = le(number, 8);
-const [start, end] = [now + 20 + players, now + 20 + players + seconds];
+const [start, end] = [now + 20 + 3 * players, now + 20 + 3 * players + seconds];
 const round = pda(PROGRAM, "round", unb58(host.address), id);
 const clock = pda(HYDRA, "crank", unb58(round), Buffer.alloc(32));
 const line = [0, 100, 100][mode];

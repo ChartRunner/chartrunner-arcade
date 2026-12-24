@@ -118,11 +118,18 @@ export function innerCalls(tx) {
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export class Chain {
-  constructor(url) {
+  constructor(url, poll = 100) {
     this.url = url;
+    this.poll = poll;
   }
   async rpc(method, ...params) {
-    const res = await fetch(this.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(15_000) });
+    let res;
+    // A public RPC asks for patience with 429.
+    for (let pause = 1000; ; pause *= 2) {
+      res = await fetch(this.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(15_000) });
+      if (res.status !== 429 || pause > 16_000) break;
+      await sleep(pause);
+    }
     const j = await res.json();
     if (j.error) throw Object.assign(new Error(`${method}: ${j.error.message} ${JSON.stringify(j.error.data?.logs?.slice(-6) ?? j.error.data ?? "")}`), { rpc: j.error });
     return j.result;
@@ -137,7 +144,7 @@ export class Chain {
     const { value } = await this.rpc("getLatestBlockhash", { commitment: "confirmed" });
     const raw = transaction(payer, list, signers, value.blockhash);
     const signature = await this.rpc("sendTransaction", raw, { encoding: "base64", preflightCommitment: "confirmed" });
-    for (const end = Date.now() + wait; Date.now() < end; await sleep(100)) {
+    for (const end = Date.now() + wait; Date.now() < end; await sleep(this.poll)) {
       const s = (await this.rpc("getSignatureStatuses", [signature])).value[0];
       if (s?.err) throw new Error(`${signature}: ${JSON.stringify(s.err)}`);
       if (s && s.confirmationStatus !== "processed") return signature;

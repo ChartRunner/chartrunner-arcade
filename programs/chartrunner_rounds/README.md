@@ -5,6 +5,15 @@ Nothing of value goes in or comes out, and there is no instruction that could mo
 
 Program id: `EJs3U3VfnUs1nYHGNeEVCx12jCCbryiF1wr9Rnag89qk`
 
+On devnet since 24 December 2026. The first rounds there, with throwaway players and the real price feeds, each ended by itself,
+came back to Solana and gave the same fingerprint from outside and the same result in the app's own code:
+
+| Seats | Orders | Longest wait between complete beats | Round |
+|---|---|---|---|
+| 4 | 440 | 1 s | `269w8WcjaR8Yj3ZgSZYVcJYA6Xh1Na6TSSdV8533Nm3e` |
+| 8 | 152 | 1 s | `CwwKDkPd8Gm1KSXPv6dKyoe9VeYvXGNJXaNLCGS9Zebk` |
+| 32 | 2,173 | 1 s | `2ct6rs3g31HzLfo8hi7Dzxo78KReVuyFZayj9SuE9dc5` |
+
 ## How a round goes
 
 1. **Solana:** `open_round` fixes the rules, the times and the rollup's validator for good. `join_round` takes a seat; the
