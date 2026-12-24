@@ -173,10 +173,9 @@ fn the_stored_rounds_come_out_the_same() {
 }
 
 #[test]
+#[ignore = "needs a file from the app, see README.md"]
 fn more_rounds_from_the_app() {
-    let Ok(path) = std::env::var("BATTLE_ROUNDS") else {
-        return;
-    };
+    let path = std::env::var("BATTLE_ROUNDS").expect("BATTLE_ROUNDS=<file>");
     let text = std::fs::read_to_string(path).unwrap();
     let rounds: Vec<Json> = text.lines().map(Json::parse).collect();
     println!("{} rounds, {} steps", rounds.len(), play(&rounds));

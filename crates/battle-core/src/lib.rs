@@ -81,6 +81,11 @@ impl<const M: usize> Rules<M> {
             && self.start_balance <= MAX_I64
             && (1..=MAX_LEVERAGE).contains(&self.max_leverage)
             && (self.spread_ppm as u128) < PPM
+            && match self.mode {
+                Mode::OnTime => true,
+                Mode::ProfitRace => self.line_bps > 0,
+                Mode::LastManStanding => (1..BPS as u32).contains(&self.line_bps),
+            }
             && self.markets.iter().all(|m| {
                 let d = m.price_decimals.saturating_add(m.qty_decimals);
                 (MONEY_DECIMALS..=MONEY_DECIMALS + 24).contains(&d) && m.fee_ppm as u128 <= PPM
@@ -237,7 +242,10 @@ impl<const M: usize> Player<M> {
         })
     }
 
-    /// A market order at `mark`. Size beyond an opposite position opens the other side. Refused as a whole or filled as a whole:
+    /// A market order at `mark`. It does not look for a liquidation: call `tick` with the same mark first, or a position past its
+    /// limit can still be closed at a loss above its margin.
+    ///
+    /// Size beyond an opposite position opens the other side. Refused as a whole or filled as a whole:
     /// after a refusal the player is as before. At most two fills, in the order they happen.
     pub fn order(
         &mut self,
@@ -380,6 +388,7 @@ impl<const M: usize> Player<M> {
 
     /// The end of a round: everything is closed at the marks with the usual fee, without spread, and those fees count for the
     /// largest fall. False, and nothing done, when an open position has no price.
+    /// The status stays as it is: that the round is over is for the caller to keep.
     pub fn finish(
         &mut self,
         rules: &Rules<M>,
