@@ -196,6 +196,8 @@ program on devnet) does not have; there it answers `InstructionFallbackNotFound`
   players.
 - **Two switches.** The build feature, then `StakeConfig.enabled`, which `init_stake_config` sets to `false`. Off blocks
   new pots and seats only: settling, refunds and leaving keep working, so switching off never traps a stake.
+- **Nothing sent from outside can trap a stake.** Tokens a stranger sends to a vault leave with the last payment, and a SOL
+  stake must cover the rent minimum, so an empty wallet can always be refunded.
 - **Currencies:** SOL and classic SPL tokens on an allowlist in the config (planned: USDC). Token-2022 mints are refused.
 - **Fee:** basis points in the config, 0 by default, hard cap 10 %. The pot copies fee, fee wallet and referee when it
   opens, so they cannot change under the players.
@@ -203,15 +205,38 @@ program on devnet) does not have; there it answers `InstructionFallbackNotFound`
 | Instruction | Who | What it does |
 |---|---|---|
 | `init_stake_config(referee, fee_wallet)`, `set_stake_config(enabled, referee, fee_bps, fee_wallet, mints)` | admin | the switch and the settings |
-| `open_pot(id, game, stake, seats, join_until, refund_after)`, `open_token_pot(…)` | creator | a pot for game 2/4/5/6, 2–16 seats |
+| `open_pot(id, game, stake, seats, join_until, refund_after)`, `open_token_pot(…)` | creator | a pot for game 2/4/5/6 with 2–16 seats, or a ranked battle (16) with exactly 2 |
 | `join_pot`, `leave_pot` | player (wallet signature) | pay the stake in; take it back while the pot is open |
 | `lock_pot` | creator | close the seats early (at least two players) |
 | `settle_pot(winners, shares)` | referee | fee, then the winners; pot and vault close, rent back to the creator |
 | `refund_pot` | anyone, once due | every stake back; pot and vault close |
 
 Checked in LiteSVM: `cargo-build-sbf … --features stakes`, then
-`cd tools/cu-probe && cargo +1.97.1 run --release --bin stakes -- ../../target/deploy/chartrunner_arcade.so` (42 checks:
-off switch, wrong referee, foreign recipients, fee cap, leave, lock, refund with the switch off, a USDC-like SPL pot).
+`cd tools/cu-probe && cargo +1.97.1 run --release --bin stakes -- ../../target/deploy/chartrunner_arcade.so` (52 checks:
+off switch, wrong referee, foreign recipients, fee cap, leave, lock, refund with the switch off, a USDC-like SPL pot, gifts
+to a vault, ranked seats).
+
+### Prize vault
+
+`src/prize.rs`, same build feature and same switch: a sponsor locks a cup's prize before the cup starts, and the program pays
+it out. The sponsor pays from their own wallet into the vault `["vault", prize]` of the prize PDA `["prize", sponsor, id u64 le]`;
+nobody holds a key to it. Only SPL tokens on the allowlist, no fee.
+
+| Instruction | Who | What it does |
+|---|---|---|
+| `open_prize(id, cup, amounts, starts_at, ends_at, award_until)` | sponsor | fixes up to 10 amounts and the hash of the cup's registration, moves the full sum into the vault |
+| `award_prize(winners, result)` | referee, between the cup's end and `award_until` | one wallet per place (all zero: nobody) and the hash of the published result; pays nothing yet |
+| `stop_award(referee)` | admin, for 24 hours after an award | takes a wrong award back and names the referee from then on |
+| `pay_prize(place)` | anyone, after those 24 hours | one place, only to a token account of that winner |
+| `close_prize` | sponsor before the start; anyone once all is paid, no award came in time, or 90 days after payments began | the rest goes back to the sponsor |
+
+What it proves: from the start of the cup until `award_until` the prize is there and the sponsor cannot take it back. What it
+does not prove: that the referee named the right winners. The program cannot know who won, so anybody has to compare the
+award with the published result during the 24 hours. If an award is stopped after `award_until`, the money goes back to the
+sponsor. Token issuers can freeze accounts; the program cannot prevent that.
+
+Checked in LiteSVM with `--bin prize` instead of `--bin stakes` (55 checks).
+
 
 **Before any mainnet use:** a legal review (gambling and skill-game law, licence, KYC and age, geo blocks, terms) and an
 independent audit of this program. The result path also needs more than one server key: today the referee is a single

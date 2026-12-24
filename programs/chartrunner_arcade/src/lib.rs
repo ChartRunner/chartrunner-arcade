@@ -28,8 +28,11 @@ use ephemeral_rollups_sdk::vrf::types::SerializableAccountMeta;
 use session_keys::{SessionTokenV2, ValidityCheckerV2};
 
 pub mod board;
+pub mod prize;
 pub mod seed;
 pub mod stakes;
+#[cfg(feature = "stakes")]
+pub use prize::*;
 #[cfg(feature = "stakes")]
 pub use stakes::*;
 use seed::{day_start, DAY_SEED, SEED_LEAD_SECONDS};
@@ -339,6 +342,33 @@ pub mod chartrunner_arcade {
     #[cfg(feature = "stakes")]
     pub fn refund_pot<'info>(ctx: Context<'info, RefundPot<'info>>) -> Result<()> {
         stakes::do_refund_pot(ctx)
+    }
+
+    // ---- PRIZE VAULT (prize.rs): same feature, same switch ----
+
+    #[cfg(feature = "stakes")]
+    pub fn open_prize(ctx: Context<OpenPrize>, id: u64, cup: [u8; 32], amounts: Vec<u64>, starts_at: i64, ends_at: i64, award_until: i64) -> Result<()> {
+        prize::do_open_prize(ctx, id, cup, amounts, starts_at, ends_at, award_until)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn award_prize(ctx: Context<AwardPrize>, winners: Vec<Pubkey>, result: [u8; 32]) -> Result<()> {
+        prize::do_award_prize(ctx, winners, result)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn stop_award(ctx: Context<StopAward>, referee: Pubkey) -> Result<()> {
+        prize::do_stop_award(ctx, referee)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn pay_prize(ctx: Context<PayPrize>, place: u8) -> Result<()> {
+        prize::do_pay_prize(ctx, place)
+    }
+
+    #[cfg(feature = "stakes")]
+    pub fn close_prize(ctx: Context<ClosePrize>) -> Result<()> {
+        prize::do_close_prize(ctx)
     }
 }
 
@@ -665,6 +695,15 @@ pub enum ArcadeError {
     RefundNotDue,
     #[msg("Recipient accounts do not match the seats")]
     WrongRecipients,
+    // PRIZE VAULT (feature `stakes`)
+    #[msg("Prize amounts, cup or timing invalid")]
+    BadPrize,
+    #[msg("The winners do not fit the prize")]
+    BadWinners,
+    #[msg("Not possible at this time")]
+    WrongTime,
+    #[msg("This place is already paid or was not awarded")]
+    NothingToPay,
 }
 
 #[cfg(test)]

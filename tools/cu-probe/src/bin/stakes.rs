@@ -2,127 +2,12 @@
 //! Runs the prepared pot instructions in LiteSVM: the off switch, a SOL pot (join, full, wrong referee, wrong recipient,
 //! settle with fee), leave, lock + refund after the deadline (with stakes switched off again), and a USDC-like SPL pot
 //! (allowlist, settle 50/50, a stranger's token account refused). Exits 1 on the first unexpected result.
+use cu_probe::*;
 use litesvm::LiteSVM;
-use sha2::{Digest, Sha256};
 use solana_address::Address as Pubkey;
-use solana_clock::Clock;
 use solana_instruction::{AccountMeta, Instruction};
-use solana_keypair::Keypair;
 use solana_signer::Signer;
-use solana_transaction::Transaction;
 use std::str::FromStr;
-
-const SYSTEM: &str = "11111111111111111111111111111111";
-const TOKEN: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-const SOL_LAMPORTS: u64 = 1_000_000_000;
-
-fn disc(name: &str) -> Vec<u8> {
-    Sha256::digest(format!("global:{name}").as_bytes())[..8].to_vec()
-}
-
-struct T {
-    svm: LiteSVM,
-    program: Pubkey,
-    system: Pubkey,
-    token: Pubkey,
-}
-
-impl T {
-    fn send(&mut self, ix: Instruction, signers: &[&Keypair]) -> Result<u64, String> {
-        let tx = Transaction::new_signed_with_payer(&[ix], Some(&signers[0].pubkey()), signers, self.svm.latest_blockhash());
-        let r = self.svm.send_transaction(tx);
-        self.svm.expire_blockhash();
-        match r {
-            Ok(m) => Ok(m.compute_units_consumed),
-            Err(e) => Err(format!("{:?} | {}", e.err, e.meta.logs.iter().filter(|l| l.contains("Error") || l.contains("failed")).cloned().collect::<Vec<_>>().join(" / "))),
-        }
-    }
-    fn ok(&mut self, name: &str, ix: Instruction, signers: &[&Keypair]) {
-        match self.send(ix, signers) {
-            Ok(cu) => println!("ok   {name} ({cu} CU)"),
-            Err(e) => {
-                println!("FAIL {name}: expected success, got {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-    fn refused(&mut self, name: &str, ix: Instruction, signers: &[&Keypair], needle: &str) {
-        match self.send(ix, signers) {
-            Ok(_) => {
-                println!("FAIL {name}: expected a refusal ({needle}), it went through");
-                std::process::exit(1);
-            }
-            Err(e) if e.contains(needle) => println!("ok   {name} refused ({needle})"),
-            Err(e) => {
-                println!("FAIL {name}: refused, but not with {needle}: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-    fn wallet(&mut self, sol: u64) -> Keypair {
-        let k = Keypair::new();
-        self.svm.airdrop(&k.pubkey(), sol * SOL_LAMPORTS).unwrap();
-        k
-    }
-    fn lamports(&self, k: &Pubkey) -> u64 {
-        self.svm.get_account(k).map(|a| a.lamports).unwrap_or(0)
-    }
-    fn token_balance(&self, k: &Pubkey) -> u64 {
-        let d = self.svm.get_account(k).unwrap().data;
-        u64::from_le_bytes(d[64..72].try_into().unwrap())
-    }
-    fn exists(&self, k: &Pubkey) -> bool {
-        self.svm.get_account(k).map(|a| a.lamports > 0).unwrap_or(false)
-    }
-    fn set_time(&mut self, t: i64) {
-        let mut c: Clock = self.svm.get_sysvar();
-        c.unix_timestamp = t;
-        self.svm.set_sysvar(&c);
-    }
-    fn none(&self) -> AccountMeta {
-        AccountMeta::new_readonly(self.program, false)
-    }
-    // classic SPL token helpers (raw instructions)
-    fn new_mint(&mut self, payer: &Keypair, decimals: u8) -> Pubkey {
-        let mint = Keypair::new();
-        let rent = self.svm.minimum_balance_for_rent_exemption(82);
-        let mut create = vec![0, 0, 0, 0];
-        create.extend_from_slice(&rent.to_le_bytes());
-        create.extend_from_slice(&82u64.to_le_bytes());
-        create.extend_from_slice(self.token.as_ref());
-        let ix1 = Instruction { program_id: self.system, accounts: vec![AccountMeta::new(payer.pubkey(), true), AccountMeta::new(mint.pubkey(), true)], data: create };
-        let mut init = vec![20, decimals];
-        init.extend_from_slice(payer.pubkey().as_ref());
-        init.push(0);
-        let ix2 = Instruction { program_id: self.token, accounts: vec![AccountMeta::new(mint.pubkey(), false)], data: init };
-        let tx = Transaction::new_signed_with_payer(&[ix1, ix2], Some(&payer.pubkey()), &[payer, &mint], self.svm.latest_blockhash());
-        self.svm.send_transaction(tx).unwrap();
-        self.svm.expire_blockhash();
-        mint.pubkey()
-    }
-    fn token_account(&mut self, payer: &Keypair, mint: &Pubkey, owner: &Pubkey, amount: u64) -> Pubkey {
-        let acc = Keypair::new();
-        let rent = self.svm.minimum_balance_for_rent_exemption(165);
-        let mut create = vec![0, 0, 0, 0];
-        create.extend_from_slice(&rent.to_le_bytes());
-        create.extend_from_slice(&165u64.to_le_bytes());
-        create.extend_from_slice(self.token.as_ref());
-        let ix1 = Instruction { program_id: self.system, accounts: vec![AccountMeta::new(payer.pubkey(), true), AccountMeta::new(acc.pubkey(), true)], data: create };
-        let mut init = vec![18];
-        init.extend_from_slice(owner.as_ref());
-        let ix2 = Instruction { program_id: self.token, accounts: vec![AccountMeta::new(acc.pubkey(), false), AccountMeta::new_readonly(*mint, false)], data: init };
-        let mut ixs = vec![ix1, ix2];
-        if amount > 0 {
-            let mut mt = vec![7];
-            mt.extend_from_slice(&amount.to_le_bytes());
-            ixs.push(Instruction { program_id: self.token, accounts: vec![AccountMeta::new(*mint, false), AccountMeta::new(acc.pubkey(), false), AccountMeta::new_readonly(payer.pubkey(), true)], data: mt });
-        }
-        let tx = Transaction::new_signed_with_payer(&ixs, Some(&payer.pubkey()), &[payer, &acc], self.svm.latest_blockhash());
-        self.svm.send_transaction(tx).unwrap();
-        self.svm.expire_blockhash();
-        acc.pubkey()
-    }
-}
 
 fn pot_args(id: u64, game: u8, stake: u64, seats: u8, join_until: i64, refund_after: i64) -> Vec<u8> {
     let mut d = id.to_le_bytes().to_vec();
@@ -309,10 +194,40 @@ fn main() {
     t.ok("bob joins with USDC", join_ix(&bob.pubkey(), pot3, Some((b_tok, vault3))), &[&bob]);
     assert_eq!(t.token_balance(&vault3), 2 * usdc_stake);
     t.refused("settle into carol's token account", settle_ix(&referee.pubkey(), &alice.pubkey(), pot3, Some(vault3), &[0, 1], &[5_000, 5_000], &[a_tok, c_tok]), &[&referee], "WrongRecipients");
-    t.ok("referee settles a draw 50/50", settle_ix(&referee.pubkey(), &alice.pubkey(), pot3, Some(vault3), &[0, 1], &[5_000, 5_000], &[a_tok, b_tok]), &[&referee]);
+    t.send_tokens(&carol, &c_tok, &vault3, 1); // A gift to the vault must not trap the stakes.
+    t.ok("referee settles a draw 50/50, with a stranger's token in the vault", settle_ix(&referee.pubkey(), &alice.pubkey(), pot3, Some(vault3), &[0, 1], &[5_000, 5_000], &[a_tok, b_tok]), &[&referee]);
     assert_eq!(t.token_balance(&a_tok), 20_000_000);
-    assert_eq!(t.token_balance(&b_tok), 20_000_000);
+    assert_eq!(t.token_balance(&b_tok), 20_000_001, "the gift goes to the last recipient");
     assert!(!t.exists(&pot3) && !t.exists(&vault3), "pot and vault closed");
     println!("ok   USDC draw paid back 5/5, vault and pot closed");
+
+    // The same gift before a refund, with one player and with none.
+    for (id, players) in [(4u64, 1usize), (5, 0)] {
+        t.ok("open_token_pot", open_tok(id, usdc, pot_args(id, 5, usdc_stake, 2, now + 600, now + 3_600)), &[&alice]);
+        let pot = pot_of(&alice.pubkey(), id);
+        let vault = Pubkey::find_program_address(&[b"vault", pot.as_ref()], &program).0;
+        let before = t.token_balance(&b_tok) + t.token_balance(&a_tok);
+        if players == 1 {
+            t.ok("bob joins", join_ix(&bob.pubkey(), pot, Some((b_tok, vault))), &[&bob]);
+        }
+        t.send_tokens(&carol, &c_tok, &vault, 7);
+        t.set_time(now + 600);
+        if players == 0 {
+            t.refused("gift of an empty pot to carol", refund_ix(&carol.pubkey(), &alice.pubkey(), pot, Some(vault), &[c_tok]), &[&carol], "WrongRecipients");
+        }
+        let to = if players == 1 { b_tok } else { a_tok };
+        t.ok("refund with a stranger's token in the vault", refund_ix(&carol.pubkey(), &alice.pubkey(), pot, Some(vault), &[to]), &[&carol]);
+        assert_eq!(t.token_balance(&b_tok) + t.token_balance(&a_tok), before + 7);
+        assert!(!t.exists(&pot) && !t.exists(&vault), "pot and vault closed");
+        t.set_time(now);
+    }
+
+    // Ranked battle (game 16): one against one, never a group.
+    t.refused("ranked pot with 3 seats", open_ix(&alice.pubkey(), 6, pot_args(6, 16, stake, 3, now + 600, now + 3_600)), &[&alice], "BadPot");
+    t.ok("ranked pot with 2 seats", open_ix(&alice.pubkey(), 6, pot_args(6, 16, stake, 2, now + 600, now + 3_600)), &[&alice]);
+    // A stake too small for an empty wallet could never be refunded to a player who spent everything else.
+    let least = t.svm.minimum_balance_for_rent_exemption(0);
+    t.refused("SOL stake below the rent minimum", open_ix(&alice.pubkey(), 7, pot_args(7, 2, least - 1, 2, now + 600, now + 3_600)), &[&alice], "BadPot");
+    t.ok("SOL stake at the rent minimum", open_ix(&alice.pubkey(), 7, pot_args(7, 2, least, 2, now + 600, now + 3_600)), &[&alice]);
     println!("ALL STAKES CHECKS PASSED");
 }
